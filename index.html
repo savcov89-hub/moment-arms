@@ -286,7 +286,7 @@ html{overflow-anchor:none}
         <div class="field-top"><label for="mass">Масса тела</label><output id="massOut"></output></div>
         <input type="range" id="mass" min="45" max="150" step="1">
       </div>
-      <label class="check"><input type="checkbox" id="bodyW"><span>Учитывать вес сегментов тела в моментах<br><span class="small">Иначе считается только внешняя нагрузка: момент = F × плечо</span></span></label>
+      <label class="check"><input type="checkbox" id="bodyW" checked><span>Учитывать вес сегментов тела в моментах<br><span class="small">Иначе считается только внешняя нагрузка: момент = F × плечо</span></span></label>
     </section>
       <section class="pane" data-pane="tech" data-title="Техника" hidden>
       <div id="paramBox" style="display:flex;flex-direction:column;gap:12px"></div>
@@ -2304,7 +2304,7 @@ EQUIP_X.abduct=function(load){
 const GROUPS=['Свободные веса: ноги и спина','Тренажёры для ног','Грудь','Спина: тяги','Плечи','Руки'];
 
 /* ================= Состояние ================= */
-const state={ex:'squat',t:.7,playing:false,chartMode:'moment',mass:80,body:false,loads:{},params:{},show:{force:true,arms:true,arcs:true,labels:true,xray:false,anat:true},compare:null};
+const state={ex:'squat',t:.7,playing:false,chartMode:'moment',mass:80,body:true,loads:{},params:{},show:{force:true,arms:true,arcs:true,labels:true,xray:false,anat:true},compare:null};
 for(const id in EX){state.loads[id]=EX[id].def;state.params[id]={};for(const p of EX[id].params)state.params[id][p.id]=p.def;}
 const cur=()=>EX[state.ex];
 const buildNow=t=>cur().build(t,state.params[state.ex],state.loads[state.ex]);
@@ -2927,37 +2927,39 @@ function muscleRows(pose,res,pts,fr,s,full){
   }
   return rows;
 }
-// статическая оптимизация: min Σ(F/Fmax)³ при равновесии моментов, F ≥ 0 (Crowninshield & Brand 1981). README ног: с p = 3 доли сил
-// совпали с AnyBody в пределах 0,04, а p = 2 сваливает нагрузку в самые крупные мышцы.
-// Решение: последовательность взвешенных квадратичных задач (вес — активация, IRLS), каждая — в двойственной форме по уравнениям суставов
-function solveMuscles(rows,fmax){
-  const n=fmax.length, F=new Float64Array(n);
+// статическая оптимизация: min Σ(F/Fmax)³ при равновесии моментов, 0 ≤ F ≤ Fmax (Crowninshield & Brand 1981).
+// При достижении F = Fmax (100%) мышца насыщается и остаток момента перетекает на синергисты; резервные актуаторы (i >= nm) без потолка.
+// Решение: последовательность взвешенных квадратичных задач (IRLS), каждая — в гладкой двойственной форме по уравнениям суставов
+function solveMuscles(rows,fmax,nm){
+  const n=fmax.length, F=new Float64Array(n), limN=nm==null?n:nm;
   if(!rows.length)return F;
-  const C=rows.map(r=>r.c), tau=rows.map(r=>r.tau), used=[];
-  for(let i=0;i<n;i++)if(C.some(c=>Math.abs(c[i])>1e-9))used.push(i);
+  const C=rows.map(r=>r.c), tau=rows.map(r=>r.tau), used=[], umax=new Float64Array(n);
+  for(let i=0;i<n;i++){umax[i]=i<limN?fmax[i]:Infinity;if(C.some(c=>Math.abs(c[i])>1e-9))used.push(i);}
   const w=new Float64Array(n).fill(1), q=new Float64Array(n), lam=new Float64Array(rows.length);
-  for(let it=0;it<20;it++){
+  for(let it=0;it<24;it++){
     for(const i of used)q[i]=fmax[i]*fmax[i]/w[i];
-    dualQP(C,tau,q,used,lam,F);
+    dualQP(C,tau,q,umax,used,lam,F);
     // неподвижная точка w = F/Fmax даёт условие оптимальности для p = 3; среднее геометрическое гасит колебания
     let ch=0; for(const i of used){const nw=Math.max(Math.sqrt(w[i]*F[i]/fmax[i]),1e-4);ch=Math.max(ch,Math.abs(nw-w[i])/(nw+.01));w[i]=nw;}
     if(ch<1e-3)break;
   }
   return F;
 }
-// min ½Σ F²/q при C·F = τ, F ≥ 0. Двойственная: max λᵀτ − ½Σ q·max(0, cᵢᵀλ)², F = q·max(0, cᵢᵀλ). Ньютон с возвратом шага, система R×R
-function dualQP(C,tau,q,used,lam,F){
+// min ½Σ F²/q при C·F = τ, 0 ≤ F ≤ umax. Двойственная (C¹-гладкая): max λᵀτ − Σ φᵢ(cᵢᵀλ), где Fᵢ = clamp(qᵢ·sᵢ, 0, umaxᵢ).
+function dualQP(C,tau,q,umax,used,lam,F){
   const R=tau.length, s=new Float64Array(F.length), nl=new Float64Array(R);
   const sOf=l=>{for(const i of used){let v=0;for(let r=0;r<R;r++)v+=C[r][i]*l[r];s[i]=v;}};
-  const dOf=l=>{let d=0;for(let r=0;r<R;r++)d+=l[r]*tau[r];for(const i of used)if(s[i]>0)d-=.5*q[i]*s[i]*s[i];return d;};
+  const dOf=l=>{let d=0;for(let r=0;r<R;r++)d+=l[r]*tau[r];
+    for(const i of used){const si=s[i];if(si<=0)continue;const qi=q[i], ui=umax[i], f=qi*si;
+      d-=f<ui?.5*qi*si*si:(ui*si-.5*ui*ui/qi);} return d;};
   sOf(lam); let D0=dOf(lam);
-  for(let it=0;it<60;it++){
+  for(let it=0;it<80;it++){
     const g=tau.slice(), H=Array.from({length:R},()=>new Float64Array(R+1));
-    for(const i of used){if(s[i]<0)continue;const f=q[i]*s[i];
-      for(let r=0;r<R;r++){const cr=C[r][i];if(!cr)continue;g[r]-=cr*f;const qc=q[i]*cr;for(let k=0;k<R;k++)H[r][k]+=qc*C[k][i];}}
+    for(const i of used){const si=s[i];if(si<0)continue;const qi=q[i], ui=umax[i], raw=qi*si, sat=raw>=ui, f=sat?ui:raw;
+      for(let r=0;r<R;r++){const cr=C[r][i];if(!cr)continue;g[r]-=cr*f;if(!sat){const qc=qi*cr;for(let k=0;k<R;k++)H[r][k]+=qc*C[k][i];}}}
     let gn=0,tr=0; for(let r=0;r<R;r++){gn=Math.max(gn,Math.abs(g[r]));tr+=H[r][r];}
     if(gn<1e-6)break;
-    for(let r=0;r<R;r++){H[r][r]+=1e-10*tr/R+1e-12;H[r][R]=g[r];}
+    for(let r=0;r<R;r++){H[r][r]+=1e-10*tr/R+1e-9;H[r][R]=g[r];}
     for(let c=0;c<R;c++){let p=c;for(let r=c+1;r<R;r++)if(Math.abs(H[r][c])>Math.abs(H[p][c]))p=r;[H[c],H[p]]=[H[p],H[c]];
       for(let r=0;r<R;r++){if(r===c)continue;const k=H[r][c]/H[c][c];if(k)for(let j=c;j<=R;j++)H[r][j]-=k*H[c][j];}}
     let gd=0; for(let r=0;r<R;r++)gd+=g[r]*H[r][R]/H[r][r];
@@ -2966,7 +2968,7 @@ function dualQP(C,tau,q,used,lam,F){
     if(!ok){sOf(lam);break;}
     lam.set(nl);
   }
-  F.fill(0); for(const i of used)if(s[i]>0)F[i]=q[i]*s[i];
+  F.fill(0); for(const i of used)if(s[i]>0)F[i]=Math.min(q[i]*s[i],umax[i]);
 }
 // длины мышц на эталоне 1,80 м: длина волокна масштабируется с длиной мышцы (как OpenSim Scale)
 let mRefL=null;
@@ -2983,10 +2985,10 @@ function muscleState(pose,res){
   for(const k of pose.support||[])have.add(k);   // момент в этом суставе держит сиденье или тренажёр
   // мышца, которая пересекает сустав без расчёта в этом упражнении, не участвует: её вклад там нечем уравновесить
   for(const r of rows)MDEF.forEach((m,i)=>{if(!m.joints.every(k=>have.has(k)))r.c[i]=0;});
-  // минимум суммы кубов активаций (F/Fmax)³; резервные моменты (как reserve actuators в OpenSim) — на случай, когда мышцам момент не взять
+  // минимум суммы кубов активаций (F/Fmax)³ при 0 ≤ F ≤ Fmax; резервные моменты (OpenSim reserve actuators) — без потолка, фиксируют перегрузку сустава
   const nm=fmax.length, cols=fmax.slice();
   rows.forEach((r,k)=>{for(const sg of [1,-1]){cols.push(RESERVE);rows.forEach((q,j)=>q.c.push(j===k?sg:0));}});
-  const Fx=solveMuscles(rows,cols), F=Fx.slice(0,nm);
+  const Fx=solveMuscles(rows,cols,nm), F=Fx.slice(0,nm);
   rows.forEach((r,k)=>{r.reserve=Fx[nm+2*k]-Fx[nm+2*k+1];r.c.length=nm;});
   const out=MDEF.map((m,i)=>{const L=mLen(m,i,pts.L[i],pose,'L',rest),lf0=m.lf?m.lf/100*rest[i].L/ref[i]:.5*rest[i].L,lf=Math.max(lf0*.35,lf0+L-rest[i].L);
     return {m,F:F[i],sig:F[i]/pcsa[i],act:clamp(F[i]/fmax[i],0,1),L,L0:rest[i].L,lf,lf0,stretch:lf/lf0};});
@@ -3007,7 +3009,7 @@ function muscleState2(pose,res,pts,fr,pcsa,fmax,ref,rest){
     for(let k=0;k<n;k++){const q=a[k]||b[k]; rows.push({...q,id:r.id,c:[...(a[k]?cut(a[k].c,'L'):zero()),...(b[k]?cut(b[k].c,'R'):zero())]});}}
   const nm=2*N, cols=[...fmax,...fmax];
   rows.forEach((r,k)=>{for(const sg of [1,-1]){cols.push(RESERVE);rows.forEach((q,j)=>q.c.push(j===k?sg:0));}});
-  const Fx=solveMuscles(rows,cols);
+  const Fx=solveMuscles(rows,cols,nm);
   rows.forEach((r,k)=>{r.reserve=Fx[nm+2*k]-Fx[nm+2*k+1];r.c.length=nm;});
   const side=s=>MDEF.map((m,i)=>{const F=Fx[(s==='L'?0:N)+i],L=mLen(m,i,pts[s][i],pose,s,rest),lf0=m.lf?m.lf/100*rest[i].L/ref[i]:.5*rest[i].L,lf=Math.max(lf0*.35,lf0+L-rest[i].L);
     return {m,F,sig:F/pcsa[i],act:clamp(F/fmax[i],0,1),L,L0:rest[i].L,lf,lf0,stretch:lf/lf0};});
@@ -3556,7 +3558,7 @@ function renderMuscleList(){
   const html=MS.outR?['L','R'].map(sd=>`<div class="subh">${names[sd]}</div>`+list(sd==='L'?MS.out:MS.outR,true)).join(''):list(MS.out,false);
   if(box._h!==html){box.innerHTML=html;box._h=html;}
   const legs=pose&&pose.joints.some(j=>j.bil&&!j.hide), note=$('#musNote'), side=pose&&pose.musSide||(pose&&pose.lineL?(legs?'одной стороны тела':'одной руки'):'одной ноги');
-  note.innerHTML=`${MS.outR?'Усилие мышц каждой стороны':'Усилие на '+side}, кгс. Момент в каждом суставе делится между мышцами так, чтобы сумма кубов их загрузки была минимальной (загрузка — сила ÷ максимальная сила, поперечник × удельное напряжение): нагрузка расходится по мышцам как можно равномернее. Полоса — доля от максимальной силы, так же светится мышца; полная полоса — 100 % и выше. Длина — изменение длины волокон относительно стойки.`;
+  note.innerHTML=`${MS.outR?'Усилие мышц каждой стороны':'Усилие на '+side}, кгс. Момент в каждом суставе делится между мышцами так, чтобы сумма кубов их загрузки была минимальной (0–100 % от максимальной силы, поперечник × удельное напряжение). Когда целевая мышца упирается в 100 %, остаток момента автоматически переходит на синергисты. Полоса — доля от максимальной силы, так же светится мышца. Длина — изменение длины волокон относительно стойки.`;
 }
 
 /* ---- меню по краям: панели открываются поверх сцены, модель вписывается в оставшееся место ---- */
@@ -3743,16 +3745,47 @@ function frame(){
   const hasArm=vis.some(r=>r.key==='shoulder'||r.key==='elbow'), hasLeg=vis.some(r=>r.j.bil||r.key==='ankle'||r.key==='knee'||r.key==='hip');
   $('#sideNote').textContent=pose.sideNote||(hasArm&&hasLeg?'на одну руку и одну ногу':hasArm?'на одну руку':'на одну ногу');
   const shownMax=maxAbs;
+  // Сводка по 3D-модели 105 мышц для каждого сустава (реальная сумма сил агонистов, эфф. плечо, насыщение и перегрузка)
+  function jointMuscleSummary(r){
+    if(!MS||!MS.rows||!MS.rows.length)return null;
+    const jRows=MS.rows.filter(q=>(q.id?q.id===r.id:q.key===r.key));
+    if(!jRows.length)return null;
+    const isTwo=!!MS.outR, N=MDEF.length, symL5=!isTwo&&r.key==='L5'&&!r.j.bil;
+    const Fvec=MS.F, fmax=MS.fmax;
+    const ag=new Set(), sat=new Set();
+    let resSum=0;
+    for(const q of jRows){
+      resSum=Math.max(resSum,Math.abs(q.reserve||0)*(symL5?2:1));
+      const t=q.tau||0; if(Math.abs(t)<1e-6)continue;
+      for(let i=0;i<q.c.length;i++){
+        const c=q.c[i]; if(!c||c*t<=0)continue;
+        const f=Fvec[i]; if(f>0.5){ag.add(i); const fm=fmax[i%N]; if(fm>0&&f/fm>=0.995)sat.add(i);}
+      }
+    }
+    let Fsum=0, Msum=0;
+    for(const i of ag){
+      const f=Fvec[i]; Fsum+=f;
+      let c2=0; for(const q of jRows){const c=q.c[i]||0; c2+=c*c;}
+      Msum+=Math.sqrt(c2)*f;
+    }
+    const mArm=Fsum>1&&Msum>1e-6?Msum/Fsum:r.mArm;
+    if(symL5)Fsum*=2;
+    const mKg=Fsum/G;
+    return {mKg,mArm,satN:sat.size,resNm:resSum,has3d:Fsum>1};
+  }
   for(const r of res){const row=document.getElementById('row-'+r.id);if(!row)continue;
     row.querySelector('.v').textContent=fmt0(r.abs); row.querySelector('.arm').textContent=r.arm>=0?`${fmt1(r.arm*100)} см`:'—';
     row.querySelector('.side').textContent=r.key==='L5'?' · суммарно':'';
     const dir=(r.dem&&r.dem!=='fixed')?`<span class="dir">${(r.j.dirl||(r.key==='ankle'?DIR_ANKLE:DIRLBL))[r.dem]}</span>`:'';
     const html=`${dir}${r.dem?'работают: ':''}${r.muscles}`; const mu=row.querySelector('.mus'); if(mu._h!==html){mu.innerHTML=html;mu._h=html;}
     row.querySelector('.bar span').style.width=`${clamp(r.abs/shownMax*100,0,100)}%`;
+    const jm=jointMuscleSummary(r);
+    const showKg=jm&&jm.has3d?jm.mKg:r.mKg, showArm=jm&&jm.has3d?jm.mArm:r.mArm;
     // j.ratio: false — без сравнения с нагрузкой; {kg, of} — своя база в кг и подпись после «к» (подтягивания: {kg: вес тела, of:'весу тела'})
-    const arm=r.key==='shoulder'||r.key==='elbow', jr=r.j.ratio, base=jr===false?0:jr?jr.kg:(pose.sideKg||0)*(r.key==='L5'?2:1), ratio=base>.01?r.mKg/base:0;
+    const arm=r.key==='shoulder'||r.key==='elbow', jr=r.j.ratio, base=jr===false?0:jr?jr.kg:(pose.sideKg||0)*(r.key==='L5'?2:1), ratio=base>.01?showKg/base:0;
     const of=jr&&jr.of||'нагрузке на '+(r.key==='L5'?'весь снаряд':arm?'руку':'ногу');
-    row.querySelector('.mf').innerHTML=`Мышцы: ≈ <b>${fmt0(r.mKg)} кг</b> · плечо мышцы ${fmt1(r.mArm*100)} см${ratio>.05?` · <span title="во сколько раз больше нагрузки">×${fmt1(ratio)} к ${of}</span>`:''}`;
+    const satTag=jm&&jm.resNm>2?` · <span style="color:#c93326;font-weight:600">предел сил (−${fmt0(jm.resNm)} Н·м)</span>`:jm&&jm.satN>0?` · <span style="color:#b85d19;font-weight:600">переток (пик 100% у ${jm.satN})</span>`:'';
+    row.querySelector('.mf').innerHTML=`${jm&&jm.has3d?'Мышцы (3D):':'Мышцы: ≈'} <b>${fmt0(showKg)} кг</b> · ${jm&&jm.has3d?'эфф. плечо':'плечо мышцы'} ${fmt1(showArm*100)} см${ratio>.05?` · <span title="во сколько раз больше нагрузки">×${fmt1(ratio)} к ${of}</span>`:''}${satTag}`;
     const frEl=row.querySelector('.fr'), fr=pose.frontal&&pose.frontal[r.id];
     if(r.j.info){const h=r.j.info(r);frEl.hidden=!h;if(h&&frEl._h!==h){frEl.innerHTML=h;frEl._h=h;}continue;}   // своя строка сустава (составляющие момента и т. п.)
     if(r.key==='shoulder'){const P=pose.P,e=P.elL.clone().sub(P.shL),f=P.haL.clone().sub(P.elL);
