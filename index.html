@@ -558,10 +558,11 @@ function gripFriction(pose,F0,p,gripW){
   return {FL,FR};
 }
 function machineFric(pose,pr,p){
-  const Rt=pr.RL.clone().add(pr.RW), need=Math.abs(Rt.x)/Math.max(1e-6,Rt.y);
-  const word=Rt.x>0?'назад':'вперёд';
-  pose.fric={kind:'machine',need,mu:p.mu,limited:need>p.mu,t:Math.abs(Rt.x),n:Rt.y,word,R:Rt.length()};
-  pose.contacts=need>.005?[{p:pose.cop.clone(),push:V(-Math.sign(Rt.x),0,0),need,label:`стопа давит ${word}`}]:[];
+  const Rt=pr.RL.clone().add(pr.RW), fd=pose.eq.fd||v2(1,0), so=pose.eq.so||v2(0,-1);
+  const Rn=-(Rt.x*so.x+Rt.y*so.y), T=Rt.x*fd.x+Rt.y*fd.y, need=Math.abs(T)/Math.max(1e-6,Rn);
+  const word=T>0?'назад':'вперёд';
+  pose.fric={kind:'machine',need,mu:p.mu,limited:need>p.mu,t:Math.abs(T),n:Rn,word,R:Rt.length(),tilted:Math.abs(fd.y)>1e-3};
+  pose.contacts=need>.005?[{p:pose.cop.clone(),push:V(-fd.x*Math.sign(T),-fd.y*Math.sign(T),0),need,label:`стопа давит ${word}`}]:[];
   if(pose.fric.limited&&!pose.flag)pose.flag='slip';
 }
 
@@ -798,7 +799,7 @@ function buildPulldown(t,p,load,kind){
   const arm=A.ua+A.fa, zs=A.sw/2, xT=S.x+.1;
   const yT=S.y+Math.sqrt(Math.max(.01,(.985*arm)**2-.1*.1-(g-zs)**2));
   const Bt=v2(xT,yT);
-  const Bb=kind==='wide'?add(add(S,mul(f2,.12)),mul(u2,-.02)):add(add(S,mul(f2,.16)),mul(u2,-.13));
+  const Bb=kind==='wide'?add(add(S,mul(f2,.12)),mul(u2,-.02)):add(add(S,mul(f2,.16)),mul(u2,-.02));
   const B=add(add(Bt,mul(sub(Bb,Bt),t)),mul(f2,.05*Math.sin(Math.PI*t)));
   const PL=V(Bt.x+.06,Bt.y+.45,0);
   const pose=basePose({ankle,knee,hip:H,S,footDir:v2(1,0),sole:v2(0,-1)});
@@ -818,19 +819,20 @@ function buildPulldown(t,p,load,kind){
 }
 /* ---------- Маятниковый присед ---------- */
 function buildPendulum(t,p,load){
-  const yP=.10, ankle=v2(0,yP+A.ah), df=p.feet/100, L=A.shank+A.thigh, R=1.05, a0=26*D, phT=-10*D;
+  const yP=.14, beta=15*D, fd=v2(Math.cos(beta),Math.sin(beta)), so=v2(Math.sin(beta),-Math.cos(beta));
+  const ankle=sub(v2(0,yP),mul(so,A.ah)), df=p.feet/100, L=A.shank+A.thigh, R=1.05, a0=22*D, phT=-12*D;
   const hipT=v2(-df,ankle.y+Math.sqrt(Math.max(.01,(.985*L)**2-df*df)));
   const ST=add(hipT,mul(dirA(phT),A.trunk)), Pv=sub(ST,v2(R*Math.cos(a0),R*Math.sin(a0)));
   const a1=Math.asin(clamp(Math.sin(a0)-p.depth/100/R,-.6,.9)), a=lerp(a0,a1,t);
   const S=add(Pv,v2(R*Math.cos(a),R*Math.sin(a))), phi=phT+(a0-a), hip=sub(S,mul(dirA(phi),A.trunk));
   const knee=ik2(ankle,hip,A.shank,A.thigh,v2(1,0));
-  const pose=basePose({ankle,knee,hip,S,footDir:v2(1,0),sole:v2(0,-1),copFrac:COPF[p.cop]});
+  const pose=basePose({ankle,knee,hip,S,footDir:fd,sole:so,copFrac:COPF[p.cop]});
   machineHands(pose);
   const F=load*G*Math.cos(a), cop=pose.cop.clone();
   addBody(pose);
   const C=pose.P.shMid.clone().addScaledVector(pose.u,.075), pr=padReaction(pose,V(Math.sin(a),-Math.cos(a),0).multiplyScalar(F),C), Rv=pr.RL;
   pose.forces.push({seg:'load',p:cop,F:Rv},{seg:'hatG',p:cop,F:pr.RW}); if(pr.lost)pose.flag='pad';
-  pose.line={p:cop,d:Rv.clone().normalize()}; pose.F=F; pose.R=Rv.length(); pose.sideKg=F/G/2; pose.eq={Pv,a,R,S,yP};
+  pose.line={p:cop,d:Rv.clone().normalize()}; pose.F=F; pose.R=Rv.length(); pose.sideKg=F/G/2; pose.eq={Pv,a,R,S,yP,fd,so};
   machineFric(pose,pr,p);
   bottomUpJoints(pose);
   return pose;
@@ -979,7 +981,7 @@ const EX={
             {id:'lean',label:'Отклонение корпуса назад',type:'range',min:0,max:35,step:1,unit:'°',def:15},...FRIC('pull')],
     desc:'Широкий хват выносит кисть в сторону, и в плечевом суставе появляется большое плечо во фронтальной плоскости.'},
   pendulum:{name:'Маятниковый присед',eq:'тренажёр',group:1,loadLabel:'Вес на рычаге',def:60,min:0,max:200,step:5,equip:'pendulum',build:buildPendulum,
-    params:[{id:'feet',label:'Вынос стоп вперёд',type:'range',min:0,max:50,step:1,unit:' см',def:30},
+    params:[{id:'feet',label:'Вынос стоп вперёд',type:'range',min:0,max:50,step:1,unit:' см',def:32},
             {id:'depth',label:'Опускание подушек',type:'range',min:25,max:62,step:1,unit:' см',def:50},COP_PARAM,{id:'mu',sep:'Трение и результирующая',label:'Коэффициент трения стоп μ',type:'range',min:.2,max:1.2,step:.05,def:.8,fmt:MU_FMT,hint:'Показывает, хватает ли трения, чтобы удержать реакцию платформы'}],
     desc:'Подушки идут по дуге вокруг оси рычага, усилие на плечи растёт к нижней точке. Спина упирается в подушку рычага.'},
   hack:{name:'Гак-присед',eq:'тренажёр',group:1,loadLabel:'Вес на каретке',def:80,min:0,max:300,step:5,equip:'hack',build:buildHack,
@@ -2772,9 +2774,14 @@ function segFrames(pose,s){
     const up=P['ankle'+s].clone().sub(heel); fr.foot=mk(heel,d,up,L,MREF.foot,false); }
   const sh=P['sh'+s],el=P['el'+s],ha=P['ha'+s], du=el.clone().sub(sh),Lu=du.length();du.divideScalar(Lu);
   const df=ha.clone().sub(el),Lf=df.length();df.divideScalar(Lf);
-  // при почти прямом локте «перед» плеча берётся из подсказки: pose.uaAnt (для левой руки, у правой z зеркально), иначе перед корпуса.
-  // В висе на перекладине локоть сгибается во фронтальной плоскости, и перед корпуса ставил бы трицепс сбоку от плоскости сгибания
-  const hintA=pose.uaAnt?pose.uaAnt.clone():f; if(pose.uaAnt&&s==='R')hintA.z*=-1;
+  // при почти прямом локте «перед» плеча берётся из подсказки: pose.uaAnt (для левой руки, у правой z зеркально),
+  // иначе — перед корпуса f, повёрнутый по кратчайшей дуге от «рука вниз» (−u) к плечу du (без переворота на 180° при подъёме вперёд на 90°)
+  let hintA;
+  if(pose.uaAnt){hintA=pose.uaAnt.clone();if(s==='R')hintA.z*=-1;}
+  else{
+    const dn=u.clone().negate();
+    hintA=dn.dot(du)<-.999?f.clone().negate():f.clone().applyQuaternion(new THREE.Quaternion().setFromUnitVectors(dn,du));
+  }
   const antU=perp(df.clone().multiplyScalar(Lf),du).addScaledVector(perp(hintA,du),.25*Lf);
   fr.ua=mk(sh,du,antU,Lu,MREF.ua,false);
   // предплечье — система локтевой кости: плечевая система, повёрнутая на угол сгибания локтя; от пронации кисти не зависит
@@ -3246,14 +3253,17 @@ const EQUIP={
   },
   pendulum(load){
     const objs=[],M=m=>(objs.push(m),m);
-    const plat=M(boxMesh(MAT.frame)),backpad=M(boxMesh(MAT.pad));
+    const plat=M(boxMesh(MAT.frame)),platSup=M(boxMesh(MAT.frame)),backpad=M(boxMesh(MAT.pad));
     const posts=[M(boxMesh(MAT.frame)),M(boxMesh(MAT.frame))],beams=[M(boxMesh(MAT.frame)),M(boxMesh(MAT.frame))];
     const cross=[M(cylMesh(MAT.frame)),M(cylMesh(MAT.frame))],pads=[M(cylMesh(MAT.pad)),M(cylMesh(MAT.pad))],hnd=[M(cylMesh(MAT.pad)),M(cylMesh(MAT.pad))];
     const horn=new THREE.Group();M(horn);scene.add(horn);const n=equipStack(load);
     for(const s of [1,-1]){cylZ(horn,.025,.3,MAT.metal,s*.62);platesOn(horn,n,.5,s);}
     return{objs,update(p){
       const e=p.eq,P=p.P,u=p.u,f=p.front,zb=.47;
-      placeBox(plat,V(.08,e.yP/2,0),V(1,0,0),Y,Z,.7,e.yP,.8);
+      const fd3=V(e.fd.x,e.fd.y,0), n3=V(-e.so.x,-e.so.y,0), pc=V(0,e.yP,0).addScaledVector(fd3,.08).addScaledVector(n3,-.025);
+      placeBox(plat,pc,fd3,n3,Z,.68,.05,.8);
+      const frontEdge=V(0,e.yP,0).addScaledVector(fd3,.32).addScaledVector(n3,-.04);
+      placeBox(platSup,V(frontEdge.x,frontEdge.y/2,0),V(1,0,0),Y,Z,.12,Math.max(.02,frontEdge.y),.74);
       const dir=V(Math.cos(e.a),Math.sin(e.a),0);
       for(const [i,s] of [[0,1],[1,-1]]){
         placeBox(posts[i],V(e.Pv.x,e.Pv.y/2,s*zb),V(1,0,0),Y,Z,.09,e.Pv.y,.09);
@@ -3707,7 +3717,7 @@ function fricText(p){
     const s2=`Пол под стопами: вертикально <b>${fmt0(f.Nf)} Н</b>, горизонтально ${fmt0(Math.abs(f.Tf))} Н — стопы давят на пол <b>${f.word}</b>; нужно трение ${MU_FMT(f.needF)} при μ = ${MU_FMT(f.mu)}`;
     return s1+s2+(f.limited?' — трения не хватает, опора проскользнёт.':'. Учтены штанга и вес тела.');
   }
-  if(f.kind==='machine') return `Реакция платформы с весом тела <b>${fmt0(f.R)} Н</b>, ${ang}° от вертикали: стопы давят на платформу <b>${f.word}</b>; ${need}${f.limited?' — трения не хватает':''}.`;
+  if(f.kind==='machine') return `Реакция платформы с весом тела <b>${fmt0(f.R)} Н</b>, ${ang}° ${f.tilted?'от нормали платформы':'от вертикали'}: стопы давят на платформу <b>${f.word}</b>; ${need}${f.limited?' — трения не хватает':''}.`;
   return '';
 }
 function frame(){
