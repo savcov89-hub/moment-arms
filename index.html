@@ -293,6 +293,7 @@ html{overflow-anchor:none}
     </section>
       <section class="pane" data-pane="body" data-title="Пропорции тела" hidden>
       <div class="sec-head"><span class="small">Длины сегментов меняют и плечи сил, и пути мышц</span><button class="linkbtn" id="resetAnthro">Сбросить</button></div>
+      <div id="levelBox"></div>
       <div class="chips" id="presets"></div>
       <div id="anthroBox" style="display:flex;flex-direction:column;gap:11px"></div>
       <div class="ratios" id="ratios"></div>
@@ -307,6 +308,7 @@ html{overflow-anchor:none}
       <div class="force-box"><div class="fv"><b id="fVal"></b><span id="fUnit">Н</span></div><p id="fDesc"></p><p id="fFric" class="fric" hidden></p></div>
     
       <div class="sec-head"><h3>Моменты в суставах</h3><span class="small" id="sideNote"></span></div>
+      <div class="seg" id="scaleMode" role="group" aria-label="Масштаб моментов" style="margin:-2px 0 4px"><button data-v="side" aria-pressed="true">На 1 сторону</button><button data-v="total" aria-pressed="false">Суммарно (всё тело)</button></div>
       <div class="jrows" id="jrows"></div>
     </section>
       <section class="pane" data-pane="muscles" data-title="Мышцы" hidden>
@@ -330,7 +332,7 @@ html{overflow-anchor:none}
         <li>В свободных весах корпус подбирается так, чтобы общий центр масс тела и снаряда оставался над серединой стопы.</li>
         <li><b>Трение.</b> В замкнутой цепи (гриф в двух руках, стопы на полу или платформе) опора передаёт не только нормальную силу, но и касательную — не больше μ × нормальная. В жиме лёжа режим «По данным» берёт боковую силу из измерений Larsen и соавт. (2021): широкий хват — кисти давят наружу, узкий — внутрь. В приседе «Авто» — «разведение пола», в жиме ногами — минимум суммарной нагрузки на суставы. Стрелка у кисти или стопы на 3D показывает, куда давит атлет; реакция опоры, от которой считаются плечи, направлена в обратную сторону. Гантели — открытая цепь, боковой силы у них нет. В статике горизонтальная сила под стопами вперёд-назад равна нулю, иначе тело бы ускорялось.</li>
         <li><b>Усилие мышц</b> = момент ÷ плечо мышцы, в кгс. Плечи мышц типичные: квадрицепс 3,6–4,9 см (зависит от угла колена), ягодичные 6,5 см, разгибатели спины 4 см, икроножные 5 см, трицепс 2,1 см, бицепс 1,8–4,5 см, грудные и широчайшие 5 см. У конкретного человека они отличаются.</li>
-        <li><b>Мышцы на модели.</b> 105 мышц и пучков. Каждая — путь от начала до прикрепления, привязанный к костям; там, где сухожилие огибает кость (колено, тазобедренный сустав), путь огибает цилиндр или сферу. При изменении длины бедра, голени, стопы, корпуса, ширины таза, плеча или предплечья точки и обходы масштабируются вместе со своим сегментом. Плечо каждой мышцы считается из её пути в текущей позе. Момент в суставах делится между мышцами так, чтобы сумма кубов их загрузки (сила ÷ максимальная сила) была минимальной (Crowninshield &amp; Brand 1981): с этим критерием доли сил в приседе совпадают с опубликованным расчётом AnyBody в пределах 0,04. Источники: корпус — модель поясницы Christophy 2012, руки — MoBL-ARMS (Saul 2015) и плечевой пояс Seth 2019, ноги — модель Rajagopal 2016 с доработками Lai 2017 и Uhlrich 2022; списки в anatomy/*/sources.md. Сила мышц ног растёт с ростом и массой по МРТ-регрессии объёма (Handsfield 2014). Яркость подсветки — доля от максимальной силы мышцы, толщина брюшка меняется при укорочении и растяжении при неизменном объёме. Сухожилия считаются нерастяжимыми, мышцы через запястье не учитываются, лопатка движется только вместе с подъёмом руки.</li>
+        <li><b>Мышцы на модели.</b> 105 мышц и пучков. Каждая — путь от начала до прикрепления, привязанный к костям; там, где сухожилие огибает кость (колено, тазобедренный сустав, локтевой отросток для трицепса и локтевой мышцы), путь огибает цилиндр или сферу. При изменении длины бедра, голени, стопы, корпуса, ширины таза, плеча или предплечья точки и обходы масштабируются вместе со своим сегментом. Плечо каждой мышцы считается из её пути в текущей позе (с обходами — методом −dL/dθ). Момент в суставах делится между мышцами так, чтобы сумма кубов их загрузки (сила ÷ максимальная сила) была минимальной (Crowninshield &amp; Brand 1981): с этим критерием доли сил в приседе совпадают с опубликованным расчётом AnyBody в пределах 0,04. Источники: корпус — модель поясницы Christophy 2012, руки — MoBL-ARMS (Saul 2015) и плечевой пояс Seth 2019, ноги — модель Rajagopal 2016 с доработками Lai 2017 и Uhlrich 2022; списки в anatomy/*/sources.md. Сила мышц ног растёт с ростом и массой по МРТ-регрессии объёма (Handsfield 2014). Максимальная сила считается как Fmax = PCSA × σ × k уровня подготовки, где базовые σ (руки 50,8, ноги 60, корпус 100 Н/см²) задают литературный эталон нетренированного взрослого (×1,0); по умолчанию выбран «Средний ×1,4», пропорции между мышцами при масштабировании не меняются. В пояснице L5–S1 вклад внутрибрюшного давления (ВБД) и пассивной фасции отдельно не моделируется — потолок отражает только мышечные разгибатели. Яркость подсветки — доля от максимальной силы мышцы, толщина брюшка меняется при укорочении и растяжении при неизменном объёме. Сухожилия считаются нерастяжимыми, мышцы через запястье не учитываются, лопатка движется только вместе с подъёмом руки.</li>
         <li><b>Скелет под мышцами.</b> Кости — из той же модели OpenSim Rajagopal 2016, что и мышцы ног: таз и крестец, позвоночник и рёбра, лопатки и ключицы, плечевая, локтевая и лучевая кости, 27 костей кисти, бедренная, надколенник, большеберцовая и малоберцовая, кости стопы. Каждая кость привязана к своему сегменту по тем же правилам, что и точки мышц, и растягивается вместе с ним. Надколенник скользит по бедру по данным модели. Кисть держит гриф: пальцы согнуты до касания грифа, запястье разогнуто так, чтобы гриф лежал в ладони; на расчёт это не влияет. Таз приложения шире модели, поэтому его половины чуть сдвинуты к середине, чтобы сомкнуться с крестцом.</li>
         <li>В приседе колено и таз дополнительно считаются во фронтальной плоскости — по реакции опоры под каждой стопой с учётом ширины стойки и бокового трения.</li>
         <li><b>Тренажёры с рычагом</b> (разгибание и сгибание ног). Валик на рычаге катится по голени и давит перпендикулярно ей. Блок через эксцентрик даёт на оси рычага постоянный момент: вес блока × g × 0,4 м. Если колено на оси рычага, момент в колене равен моменту тренажёра; момент в тазобедренном держит сиденье или скамья.</li>
@@ -816,7 +818,7 @@ function buildPulldown(t,p,load,kind){
 }
 /* ---------- Маятниковый присед ---------- */
 function buildPendulum(t,p,load){
-  const yP=.10, ankle=v2(0,yP+A.ah), df=p.feet/100, L=A.shank+A.thigh, R=1.05, a0=32*D, phT=-6*D;
+  const yP=.10, ankle=v2(0,yP+A.ah), df=p.feet/100, L=A.shank+A.thigh, R=1.05, a0=26*D, phT=-10*D;
   const hipT=v2(-df,ankle.y+Math.sqrt(Math.max(.01,(.985*L)**2-df*df)));
   const ST=add(hipT,mul(dirA(phT),A.trunk)), Pv=sub(ST,v2(R*Math.cos(a0),R*Math.sin(a0)));
   const a1=Math.asin(clamp(Math.sin(a0)-p.depth/100/R,-.6,.9)), a=lerp(a0,a1,t);
@@ -977,7 +979,7 @@ const EX={
             {id:'lean',label:'Отклонение корпуса назад',type:'range',min:0,max:35,step:1,unit:'°',def:15},...FRIC('pull')],
     desc:'Широкий хват выносит кисть в сторону, и в плечевом суставе появляется большое плечо во фронтальной плоскости.'},
   pendulum:{name:'Маятниковый присед',eq:'тренажёр',group:1,loadLabel:'Вес на рычаге',def:60,min:0,max:200,step:5,equip:'pendulum',build:buildPendulum,
-    params:[{id:'feet',label:'Вынос стоп вперёд',type:'range',min:0,max:50,step:1,unit:' см',def:10},
+    params:[{id:'feet',label:'Вынос стоп вперёд',type:'range',min:0,max:50,step:1,unit:' см',def:30},
             {id:'depth',label:'Опускание подушек',type:'range',min:25,max:62,step:1,unit:' см',def:50},COP_PARAM,{id:'mu',sep:'Трение и результирующая',label:'Коэффициент трения стоп μ',type:'range',min:.2,max:1.2,step:.05,def:.8,fmt:MU_FMT,hint:'Показывает, хватает ли трения, чтобы удержать реакцию платформы'}],
     desc:'Подушки идут по дуге вокруг оси рычага, усилие на плечи растёт к нижней точке. Спина упирается в подушку рычага.'},
   hack:{name:'Гак-присед',eq:'тренажёр',group:1,loadLabel:'Вес на каретке',def:80,min:0,max:300,step:5,equip:'hack',build:buildHack,
@@ -1056,7 +1058,7 @@ function buildOHP(t,p,load){
     return `Угол между предплечьем и линией силы: <b>${a}°</b>${a<=5?' — сила идёт вдоль предплечья, локоть почти не нагружен':''}`;};
   // внизу локоть согнут на 140–160° (так и в модели Pagaduan 2025: гриф на 4 см выше и 10 см впереди плеча), а данные плеч мышц локтя — до 140°
   const P=pose.P, fl=Math.round(180-inclAngle(P.shL,P.elL,P.haL)/D);
-  if(fl>140)pose.warn=`Локоть согнут на ${fl}°. У трицепса в таком положении плечо меньше 1 см, а данные мышц локтя есть до 140°, поэтому сила трицепса здесь — оценка сверху: у живого человека часть момента держит упор предплечья в плечо.`;
+  if(fl>140)pose.warn=`Локоть согнут на ${fl}° (данные плеч мышц локтя есть до 140°): у живого человека в крайней точке часть момента держит упор предплечья в плечо.`;
   return pose;
 }
 
@@ -1391,7 +1393,7 @@ function legMachine(o,p,load){
   pose.joints=[kj];
   // стопа: пятка в валик — голеностоп держит валик, икроножная сгибает колено свободно; стопа свободна — голеностоп в расчёте
   // (только вес стопы), и момент икроножной в голеностопе уравновешивают передняя большеберцовая и другие тыльные сгибатели
-  if(p.foot==='free') pose.joints.push({key:'ankle',mode:'2d',line:'main',pos:P.ankleL,a:P.kneeL.clone().sub(P.ankleL),b:P.toeL.clone().sub(P.ankleL),free:['ftL','ftR'],bil:true,primary:'flex',hide:true});
+  if(p.foot==='free') pose.joints.push({key:'ankle',mode:'2d',line:'main',noArm:true,pos:P.ankleL,a:P.kneeL.clone().sub(P.ankleL),b:P.toeL.clone().sub(P.ankleL),free:['ftL','ftR'],bil:true,primary:'flex',hide:true});
   else if(side==='post') pose.support.push('ankle');
   const fromAnkle=A.shank-dK;
   Object.assign(pose.eq,{kind:o.kind,O,C,RL,knee,hip,th,s,n,h,k,tau,armO,dK,fromAnkle,seatY:o.seatY,hands:o.hands,
@@ -2206,13 +2208,13 @@ function buildDbRow(t,p,load){
     {key:'L5',side:'B',mode:'3d',line:'L',pos:P.L5,axes:[Z.clone(),fr.clone(),u.clone()],main:Z.clone(),mainSign:-1,noArm:true,primary:'flex',
       free:['load','trunkU','head','uaL','uaR','faL','faR','loadH','bodyH'],
       info:r=>{const mt=Math.abs(r.Mv.dot(u)), ml=Math.abs(r.Mv.dot(fr));return `Кроме сгибания: скручивание <b>${fmt0(mt)} Н·м</b>, боковой наклон <b>${fmt0(ml)} Н·м</b>. Их держат косые мышцы живота и мышцы спины обеих сторон. Модель корпуса строилась для сгибания, на скручивание у неё мало рычага у косых мышц, поэтому их загрузка, скорее всего, завышена.`;}},
-    // опорная рука и ноги считаются ради мышц, но не показываются
-    {key:'shoulder',id:'shoulderR',side:'R',hide:true,mode:'3d',line:'L',pos:P.shR,free:['loadH','bodyH','uaR','faR'],fixed:'Большая грудная, передняя дельта, трицепс',primary:'flex'},
-    {key:'elbow',id:'elbowR',side:'R',hide:true,mode:'3d',line:'L',pos:P.elR,a:dv(P.shR,P.elR),b:dv(P.haR,P.elR),free:['loadH','bodyH','faR'],primary:'flex'},
-    {key:'ankle',side:'L',hide:true,mode:'2d',pos:P.ankleL,a:dv(P.kneeL,P.ankleL),b:dv(P.toeL,P.ankleL),free:F,primary:'flex'},
-    {key:'knee',side:'L',hide:true,mode:'2d',pos:P.kneeL,a:dv(P.hipL,P.kneeL),b:dv(P.ankleL,P.kneeL),free:[...F,'ftL','skL'],primary:'flex'},
-    {key:'hip',side:'L',hide:true,mode:'2d',pos:P.hipL,a:trunkA,b:dv(P.kneeL,P.hipL),free:[...F,'ftL','skL','thL'],primary:'flex'},
-    {key:'hip',id:'hipR',side:'R',hide:true,mode:'2d',pos:P.hipR,a:trunkA,b:dv(P.kneeR,P.hipR),free:['loadK','bodyK','ftR','skR','thR'],primary:'flex'}
+    // опорная рука и ноги считаются ради мышц, но не показываются (у каждого скрытого сустава — своя линия опоры)
+    {key:'shoulder',id:'shoulderR',side:'R',hide:true,mode:'3d',line:{p:H3,d:V(0,1,0),floor:false},pos:P.shR,free:['loadH','bodyH','uaR','faR'],fixed:'Большая грудная, передняя дельта, трицепс',primary:'flex'},
+    {key:'elbow',id:'elbowR',side:'R',hide:true,mode:'3d',line:{p:H3,d:V(0,1,0),floor:false},pos:P.elR,a:dv(P.shR,P.elR),b:dv(P.haR,P.elR),free:['loadH','bodyH','faR'],primary:'flex'},
+    {key:'ankle',side:'L',hide:true,mode:'2d',line:{p:cop,d:V(0,1,0)},pos:P.ankleL,a:dv(P.kneeL,P.ankleL),b:dv(P.toeL,P.ankleL),free:F,primary:'flex'},
+    {key:'knee',side:'L',hide:true,mode:'2d',line:{p:cop,d:V(0,1,0)},pos:P.kneeL,a:dv(P.hipL,P.kneeL),b:dv(P.ankleL,P.kneeL),free:[...F,'ftL','skL'],primary:'flex'},
+    {key:'hip',side:'L',hide:true,mode:'2d',line:{p:cop,d:V(0,1,0)},pos:P.hipL,a:trunkA,b:dv(P.kneeL,P.hipL),free:[...F,'ftL','skL','thL'],primary:'flex'},
+    {key:'hip',id:'hipR',side:'R',hide:true,mode:'2d',line:{p:K3,d:V(0,1,0),floor:false},pos:P.hipR,a:trunkA,b:dv(P.kneeR,P.hipR),free:['loadK','bodyK','ftR','skR','thR'],primary:'flex'}
   ];
   pose.support={L:[],R:['knee','ankle']};   // правые колено и голень лежат на скамье
   pose.sideNote='рабочая рука и поясница';
@@ -2304,7 +2306,7 @@ EQUIP_X.abduct=function(load){
 const GROUPS=['Свободные веса: ноги и спина','Тренажёры для ног','Грудь','Спина: тяги','Плечи','Руки'];
 
 /* ================= Состояние ================= */
-const state={ex:'squat',t:.7,playing:false,chartMode:'moment',mass:80,body:true,loads:{},params:{},show:{force:true,arms:true,arcs:true,labels:true,xray:false,anat:true},compare:null};
+const state={ex:'squat',t:.7,playing:false,chartMode:'moment',totalMode:false,strength:1.4,mass:80,body:true,loads:{},params:{},show:{force:true,arms:true,arcs:true,labels:true,xray:false,anat:true},compare:null};
 for(const id in EX){state.loads[id]=EX[id].def;state.params[id]={};for(const p of EX[id].params)state.params[id][p.id]=p.def;}
 const cur=()=>EX[state.ex];
 const buildNow=t=>cur().build(t,state.params[state.ex],state.loads[state.ex]);
@@ -2917,7 +2919,7 @@ function muscleRows(pose,res,pts,fr,s,full){
       const P=pose.P; let n=P['el'+s].clone().sub(P['sh'+s]).cross(P['ha'+s].clone().sub(P['el'+s]));
       if(n.lengthSq()<1e-6) n=fr.ua.lat.clone(); n.normalize();
       const Mv=r.Mv||V(0,0,0);
-      rows.push({key:'elbow',c:arms.map(v=>v?v.dot(n):0),tau:-Mv.dot(n),w:1,axis:n});
+      rows.push({key:'elbow',c:arms.map((v,i)=>{if(!v)return 0;const m=MDEF[i];return m.wp?mArmFD(m,fr,r,n):v.dot(n);}),tau:-Mv.dot(n),w:1,axis:n});
     } else if(r.key==='shoulder'){
       const P=pose.P, du=P['el'+s].clone().sub(P['sh'+s]).normalize();
       let e2=du.clone().cross(pose.front); if(e2.lengthSq()<1e-6)e2=du.clone().cross(Y); e2.normalize(); const e3=du.clone().cross(e2).normalize();
@@ -2979,7 +2981,7 @@ function muscleState(pose,res){
   // Fmax = PCSA × удельное напряжение. PCSA мышц ног — объём по регрессии от роста и массы (Handsfield 2014, m.vr) / длина волокна (∝ длине мышцы);
   // остальные растут с массой тела в степени 2/3
   const pk=Math.pow(state.mass/MREF.mass,2/3), vr0=MREF.H*MREF.mass;
-  const pcsa=MDEF.map((m,i)=>m.pcsa*(m.vr?(m.vr[0]*A.H*state.mass+m.vr[1])/(m.vr[0]*vr0+m.vr[1])*ref[i]/rest[i].L:pk)), fmax=MDEF.map((m,i)=>pcsa[i]*m.sig);
+  const pcsa=MDEF.map((m,i)=>m.pcsa*(m.vr?(m.vr[0]*A.H*state.mass+m.vr[1])/(m.vr[0]*vr0+m.vr[1])*ref[i]/rest[i].L:pk)), fmax=MDEF.map((m,i)=>pcsa[i]*m.sig*state.strength);
   if(res.some(r=>r.j.side))return muscleState2(pose,res,pts,fr,pcsa,fmax,ref,rest);
   const rows=muscleRows(pose,res,pts.L,fr.L), have=new Set(rows.map(r=>r.key));
   for(const k of pose.support||[])have.add(k);   // момент в этом суставе держит сиденье или тренажёр
@@ -3436,6 +3438,12 @@ $('#mass').addEventListener('input',e=>{state.mass=parseFloat(e.target.value);$(
 $('#bodyW').addEventListener('change',e=>{state.body=e.target.checked;invalidate();});
 let equipDirty=false;
 
+function renderLevel(){
+  const box=$('#levelBox'); if(!box)return;
+  const opts=[['1','Новичок<br><span style="font:500 10.5px var(--mono);opacity:.8">×1,0</span>'],['1.4','Средний<br><span style="font:500 10.5px var(--mono);opacity:.8">×1,4</span>'],['1.8','Продвинутый<br><span style="font:500 10.5px var(--mono);opacity:.8">×1,8</span>']];
+  box.innerHTML='';
+  box.appendChild(segField('a-lvl','Уровень подготовки (масштаб Fmax)',opts,String(state.strength),v=>{state.strength=parseFloat(v);invalidate();musDirty=true;},'×1,0 — базовый эталон литературы (нетренированный взрослый). Не меняет пропорции мышц.'));
+}
 function renderAnthro(){
   const box=$('#anthroBox');box.innerHTML='';
   box.appendChild(rangeField('a-H','Рост',Math.round(A.H*100),140,220,1,v=>`${v} см`,'Меняет все сегменты пропорционально',v=>{const k=v/100/A.H;for(const s of SEGS)A[s.k]*=k;A.ah*=k;A.H=v/100;syncAnthro();invalidate();}));
@@ -3557,8 +3565,8 @@ function renderMuscleList(){
   const box=$('#musList'), names=pose&&pose.sideNames||{L:'Левая сторона',R:'Правая сторона'};
   const html=MS.outR?['L','R'].map(sd=>`<div class="subh">${names[sd]}</div>`+list(sd==='L'?MS.out:MS.outR,true)).join(''):list(MS.out,false);
   if(box._h!==html){box.innerHTML=html;box._h=html;}
-  const legs=pose&&pose.joints.some(j=>j.bil&&!j.hide), note=$('#musNote'), side=pose&&pose.musSide||(pose&&pose.lineL?(legs?'одной стороны тела':'одной руки'):'одной ноги');
-  note.innerHTML=`${MS.outR?'Усилие мышц каждой стороны':'Усилие на '+side}, кгс. Момент в каждом суставе делится между мышцами так, чтобы сумма кубов их загрузки была минимальной (0–100 % от максимальной силы, поперечник × удельное напряжение). Когда целевая мышца упирается в 100 %, остаток момента автоматически переходит на синергисты. Полоса — доля от максимальной силы, так же светится мышца. Длина — изменение длины волокон относительно стойки.`;
+  const legs=pose&&pose.joints.some(j=>j.bil&&!j.hide), note=$('#musNote'), side=pose&&pose.musSide||(pose&&pose.lineL?(legs?'одной стороны тела':'одной руки'):'одной ноги'), lv=String(state.strength).replace('.',',');
+  note.innerHTML=`${MS.outR?'Усилие мышц каждой стороны':'Усилие на '+side}, кгс. Момент в каждом суставе делится между мышцами так, чтобы сумма кубов их загрузки была минимальной (0–100 % от Fmax = PCSA × σ × ${lv}). Когда целевая мышца упирается в 100 %, остаток момента автоматически переходит на синергисты. Полоса — доля от максимальной силы, так же светится мышца. Длина — изменение длины волокон относительно стойки.`;
 }
 
 /* ---- меню по краям: панели открываются поверх сцены, модель вписывается в оставшееся место ---- */
@@ -3598,13 +3606,17 @@ function updatePlayIcon(){$('#playIcon').innerHTML=state.playing?'<path d="M4 2.
 $('#play').onclick=()=>{state.playing=!state.playing;phase=Math.acos(clamp(1-2*state.t,-1,1));updatePlayIcon();};
 document.querySelectorAll('[data-show]').forEach(b=>b.onclick=()=>{const k=b.dataset.show;state.show[k]=!state.show[k];b.setAttribute('aria-pressed',state.show[k]);dirty=true;});
 
+/* ---- масштаб моментов: на 1 сторону или суммарно (всё тело) ---- */
+const isPaired=j=>!j.side&&(j.bil||j.key==='shoulder'||j.key==='elbow'||state.ex==='abduct');
+const jMult=j=>state.totalMode&&isPaired(j)?2:1;
+const multOf=k=>state.totalMode&&samples&&samples.meta[k]?samples.meta[k].mult:1;
 /* ---- выборка по амплитуде ---- */
 const NS=41;
 function computeSamples(){
   const out={keys:null,curves:{},mus:{},arms:{},meta:{},maxAbs:1,F:[]};
   for(let i=0;i<NS;i++){
     const p=buildNow(i/(NS-1)), r=shown(analyze(p,state.body));
-    if(!out.keys){out.keys=r.map(x=>x.id);for(const x of r){const k=x.id;out.curves[k]=[];out.mus[k]=[];out.arms[k]=[];out.meta[k]={key:x.key,label:jLabel(x.j),op:jOp(x.j)};}}
+    if(!out.keys){out.keys=r.map(x=>x.id);for(const x of r){const k=x.id;out.curves[k]=[];out.mus[k]=[];out.arms[k]=[];out.meta[k]={key:x.key,label:jLabel(x.j),op:jOp(x.j),mult:isPaired(x.j)?2:1};}}
     for(const x of r){if(!out.curves[x.id])continue;out.curves[x.id].push(x.signed);out.mus[x.id].push(x.signedMus);out.arms[x.id].push(x.arm);out.maxAbs=Math.max(out.maxAbs,x.abs);}
     out.F.push(p.F);
   }
@@ -3620,8 +3632,9 @@ function drawChart(){
   const W=svg.clientWidth||320,H=210,m={l:42,r:10,t:20,b:28};
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
   const src=srcOf(samples), cmpA=state.compare&&state.compare.ex===state.ex?state.compare:null, cmp=cmpA?srcOf(cmpA):null;
-  const all=[];for(const k of samples.keys)all.push(...src[k]);
-  if(cmp)for(const k in cmp)all.push(...cmp[k]);
+  const sc=(k,arr)=>arr.map(v=>v*multOf(k));
+  const all=[];for(const k of samples.keys)all.push(...sc(k,src[k]));
+  if(cmp)for(const k in cmp)if(src[k])all.push(...sc(k,cmp[k]));
   const lo=Math.min(0,...all),hi=Math.max(1,...all);const ticks=niceTicks(lo,hi,4);
   const y0=ticks[0],y1=ticks[ticks.length-1];
   const X=t=>m.l+t*(W-m.l-m.r), Yp=v=>m.t+(1-(v-y0)/(y1-y0))*(H-m.t-m.b);
@@ -3631,10 +3644,10 @@ function drawChart(){
   const ends=cur().ends||['верх','низ'];
   s+=`<text x="${m.l}" y="${H-0}" text-anchor="start" style="font-size:9.5px">${ends[0]}</text><text x="${W-m.r}" y="${H}" text-anchor="end" style="font-size:9.5px">${ends[1]}</text>`;
   s+=`<text x="${m.l-6}" y="9" text-anchor="end">${state.chartMode==='muscle'?'кг':'Н·м'}</text>`;
-  const path=arr=>arr.map((v,i)=>`${i?'L':'M'}${X(i/(arr.length-1)).toFixed(1)},${Yp(v).toFixed(1)}`).join('');
+  const path=(k,arr)=>{const mk=multOf(k);return arr.map((v,i)=>`${i?'L':'M'}${X(i/(arr.length-1)).toFixed(1)},${Yp(v*mk).toFixed(1)}`).join('');};
   const mt=samples.meta, col=k=>C[mt[k].key];
-  if(cmp)for(const k in cmp)if(src[k])s+=`<path d="${path(cmp[k])}" fill="none" stroke="${col(k)}" stroke-width="1.5" stroke-dasharray="4 3" opacity="${.75*mt[k].op}"/>`;
-  for(const k of samples.keys)s+=`<path d="${path(src[k])}" fill="none" stroke="${col(k)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"${mt[k].op<1?` stroke-opacity="${mt[k].op}"`:''}/>`;
+  if(cmp)for(const k in cmp)if(src[k])s+=`<path d="${path(k,cmp[k])}" fill="none" stroke="${col(k)}" stroke-width="1.5" stroke-dasharray="4 3" opacity="${.75*mt[k].op}"/>`;
+  for(const k of samples.keys)s+=`<path d="${path(k,src[k])}" fill="none" stroke="${col(k)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"${mt[k].op<1?` stroke-opacity="${mt[k].op}"`:''}/>`;
   s+=`<g id="cMark"></g><line id="cHover" y1="${m.t}" y2="${H-m.b}" stroke="${C.muted}" stroke-dasharray="3 3" visibility="hidden"/><rect id="cHit" x="${m.l}" y="0" width="${W-m.l-m.r}" height="${H}" fill="transparent"/>`;
   svg.innerHTML=s; chartGeom={X,Yp,m,W,H};
   const hit=svg.querySelector('#cHit');
@@ -3649,19 +3662,20 @@ function valAt(arr,t){const f=t*(arr.length-1),i=Math.floor(f),k=f-i;return i>=a
 function showTip(t){
   if(!chartGeom)return;const {X,m}=chartGeom;const hl=svg.querySelector('#cHover');hl.setAttribute('x1',X(t));hl.setAttribute('x2',X(t));hl.setAttribute('visibility','visible');
   const cmp=state.compare&&state.compare.ex===state.ex?srcOf(state.compare):null, src=srcOf(samples), u=state.chartMode==='muscle'?' кг':' Н·м';
-  tip.innerHTML=`<div class="h">Амплитуда ${Math.round(t*100)}%</div>`+samples.keys.map(k=>`<div class="r"><span><i style="background:${C[samples.meta[k].key]};opacity:${samples.meta[k].op}"></i>${samples.meta[k].label}</span><b>${fmt0(valAt(src[k],t))}${cmp&&cmp[k]?` <span style="color:var(--muted)">/ ${fmt0(valAt(cmp[k],t))}</span>`:''}${u}</b></div>`).join('');
+  tip.innerHTML=`<div class="h">Амплитуда ${Math.round(t*100)}%</div>`+samples.keys.map(k=>{const mk=multOf(k);return `<div class="r"><span><i style="background:${C[samples.meta[k].key]};opacity:${samples.meta[k].op}"></i>${samples.meta[k].label}</span><b>${fmt0(valAt(src[k],t)*mk)}${cmp&&cmp[k]?` <span style="color:var(--muted)">/ ${fmt0(valAt(cmp[k],t)*mk)}</span>`:''}${u}</b></div>`;}).join('');
   tip.hidden=false;const wrap=svg.parentElement.clientWidth;let x=X(t)+12;if(x+170>wrap)x=X(t)-12-tip.offsetWidth;tip.style.left=Math.max(0,x)+'px';tip.style.top='6px';
 }
 function drawMarker(){
   if(!chartGeom||!samples)return;const g=svg.querySelector('#cMark');if(!g)return;const {X,Yp,m,H}=chartGeom;const x=X(state.t);
   let s=`<line x1="${x}" x2="${x}" y1="${m.t}" y2="${H-m.b}" stroke="${C.ink}" stroke-width="1"/>`;
-  const src=srcOf(samples);for(const k of samples.keys)s+=`<circle cx="${x}" cy="${Yp(valAt(src[k],state.t))}" r="4.5" fill="${C[samples.meta[k].key]}" fill-opacity="${samples.meta[k].op}" stroke="${C.panel}" stroke-width="2"/>`;
+  const src=srcOf(samples);for(const k of samples.keys)s+=`<circle cx="${x}" cy="${Yp(valAt(src[k],state.t)*multOf(k))}" r="4.5" fill="${C[samples.meta[k].key]}" fill-opacity="${samples.meta[k].op}" stroke="${C.panel}" stroke-width="2"/>`;
   g.innerHTML=s;
 }
 $('#saveCmp').onclick=()=>{if(!samples)return;state.compare={ex:state.ex,curves:JSON.parse(JSON.stringify(samples.curves)),mus:JSON.parse(JSON.stringify(samples.mus))};$('#clearCmp').disabled=false;
   $('#cmpNote').hidden=false;$('#cmpNote').textContent=`Пунктир — сохранённый вариант (рост ${Math.round(A.H*100)} см, бедро ${fmt1(A.thigh*100)}, голень ${fmt1(A.shank*100)}, туловище ${fmt1(A.trunk*100)} см). Измените пропорции или технику, чтобы сравнить.`;
   document.getElementById('lgCmp').hidden=false;chartDirty=true;};
 document.querySelectorAll('#chartMode button').forEach(b=>b.onclick=()=>{state.chartMode=b.dataset.v;document.querySelectorAll('#chartMode button').forEach(x=>x.setAttribute('aria-pressed',x===b));chartDirty=true;});
+document.querySelectorAll('#scaleMode button').forEach(b=>b.onclick=()=>{state.totalMode=b.dataset.v==='total';document.querySelectorAll('#scaleMode button').forEach(x=>x.setAttribute('aria-pressed',x===b));dirty=true;chartDirty=true;});
 $('#clearCmp').onclick=()=>{state.compare=null;$('#clearCmp').disabled=true;$('#cmpNote').hidden=true;const l=document.getElementById('lgCmp');if(l)l.hidden=true;chartDirty=true;};
 
 /* ---- обновление кадра ---- */
@@ -3722,7 +3736,9 @@ function frame(){
   guide.visible=state.show.force&&lower2d;
   if(guide.visible){const ln=pose.line,z=A.hw/2;const a=ln.p.clone().setZ(z),dd=ln.d.clone();let t0=-.4,t1=.4;for(const r of res)if(r.j.mode==='2d'){t0=Math.min(t0,r.tq-.1);t1=Math.max(t1,r.tq+.1);}setCyl(guide,a.clone().addScaledVector(dd,t0),a.clone().addScaledVector(dd,t1),.0025);guide.material.color.set(C.force);guide.material.opacity=.35;}
   // плечи и дуги
-  const maxAbs=samples?samples.maxAbs:1;
+  let maxAbs=1;
+  if(samples){for(const k of samples.keys){const mk=multOf(k);for(const v of samples.curves[k])maxAbs=Math.max(maxAbs,Math.abs(v)*mk);}}
+  else for(const r of vis)maxAbs=Math.max(maxAbs,r.abs*jMult(r.j));
   ARMS.forEach((o,i)=>{const r=vis[i];const show=!!r&&state.show.arms;o.seg.visible=o.dot.visible=show;o.ring.visible=!!r;
     // с мышцами сустав виден по костям: большой шар поверх всего закрывал ягодицу, оставляем точку в центре сустава
     if(r){const col=C[r.key],sc=state.show.anat?.014:(r.key==='L5'?.034:.05);o.ring.position.copy(r.j.pos);o.ring.scale.setScalar(sc);o.ring.material.color.set(col);o.ring.material.opacity=.95*jOp(r.j);}
@@ -3730,8 +3746,8 @@ function frame(){
     if(r.arm>.002){setCyl(o.seg,r.j.pos,r.Q,.0055);}else{o.seg.visible=false;if(!(r.arm>=0))o.dot.visible=false;}
     o.dot.position.copy(r.Q);o.dot.scale.setScalar(.013);o.seg.material.color.set(col);o.dot.material.color.set(col);
   });
-  ARCS.forEach((g,i)=>{const r=vis[i];const show=!!r&&state.show.arcs&&r.abs>maxAbs*.01;g.visible=show;if(!show)return;
-    const frac=clamp(r.abs/maxAbs,0,1), arc=.2*Math.PI+1.5*Math.PI*frac, R=r.key==='L5'?.075:.1;
+  ARCS.forEach((g,i)=>{const r=vis[i],val=r?r.abs*jMult(r.j):0;const show=!!r&&state.show.arcs&&val>maxAbs*.01;g.visible=show;if(!show)return;
+    const frac=clamp(val/maxAbs,0,1), arc=.2*Math.PI+1.5*Math.PI*frac, R=r.key==='L5'?.075:.1;
     const ud=g.userData; if(Math.abs(ud.arc-arc)>.01||ud.R!==R){ud.torus.geometry.dispose();ud.torus.geometry=new THREE.TorusGeometry(R,.007,8,48,arc);ud.arc=arc;ud.R=R;
       ud.cone.position.set(R*Math.cos(arc),R*Math.sin(arc),0);ud.cone.rotation.set(0,0,arc);}
     ud.torus.material.color.set(C[r.key]);ud.cone.material.color.set(C[r.key]);ud.torus.material.opacity=ud.cone.material.opacity=.85*jOp(r.j);
@@ -3742,8 +3758,8 @@ function frame(){
   // панель
   $('#fVal').textContent=fmt0(pose.F); $('#fDesc').textContent=forceDesc(pose);
   $('#tOut').textContent=`${Math.round(state.t*100)} %`;
-  const hasArm=vis.some(r=>r.key==='shoulder'||r.key==='elbow'), hasLeg=vis.some(r=>r.j.bil||r.key==='ankle'||r.key==='knee'||r.key==='hip');
-  $('#sideNote').textContent=pose.sideNote||(hasArm&&hasLeg?'на одну руку и одну ногу':hasArm?'на одну руку':'на одну ногу');
+  const hasArm=vis.some(r=>r.key==='shoulder'||r.key==='elbow'), hasLeg=vis.some(r=>r.j.bil||r.key==='ankle'||r.key==='knee'||r.key==='hip'), hasPaired=vis.some(r=>isPaired(r.j));
+  $('#sideNote').textContent=state.totalMode&&hasPaired?'суммарно (всё тело)':(pose.sideNote||(hasArm&&hasLeg?'на одну руку и одну ногу':hasArm?'на одну руку':'на одну ногу'));
   const shownMax=maxAbs;
   // Сводка по 3D-модели 105 мышц для каждого сустава (реальная сумма сил агонистов, эфф. плечо, насыщение и перегрузка)
   function jointMuscleSummary(r){
@@ -3774,18 +3790,20 @@ function frame(){
     return {mKg,mArm,satN:sat.size,resNm:resSum,has3d:Fsum>1};
   }
   for(const r of res){const row=document.getElementById('row-'+r.id);if(!row)continue;
-    row.querySelector('.v').textContent=fmt0(r.abs); row.querySelector('.arm').textContent=r.arm>=0?`${fmt1(r.arm*100)} см`:'—';
-    row.querySelector('.side').textContent=r.key==='L5'?' · суммарно':'';
+    const mk=jMult(r.j), shownAbs=r.abs*mk;
+    row.querySelector('.v').textContent=fmt0(shownAbs); row.querySelector('.arm').textContent=r.arm>=0?`${fmt1(r.arm*100)} см`:'—';
+    row.querySelector('.side').textContent=r.key==='L5'?' · суммарно':mk===2?' · обе стороны':'';
     const dir=(r.dem&&r.dem!=='fixed')?`<span class="dir">${(r.j.dirl||(r.key==='ankle'?DIR_ANKLE:DIRLBL))[r.dem]}</span>`:'';
     const html=`${dir}${r.dem?'работают: ':''}${r.muscles}`; const mu=row.querySelector('.mus'); if(mu._h!==html){mu.innerHTML=html;mu._h=html;}
-    row.querySelector('.bar span').style.width=`${clamp(r.abs/shownMax*100,0,100)}%`;
+    row.querySelector('.bar span').style.width=`${clamp(shownAbs/shownMax*100,0,100)}%`;
     const jm=jointMuscleSummary(r);
-    const showKg=jm&&jm.has3d?jm.mKg:r.mKg, showArm=jm&&jm.has3d?jm.mArm:r.mArm;
+    const showKg=(jm&&jm.has3d?jm.mKg:r.mKg)*mk, showArm=jm&&jm.has3d?jm.mArm:r.mArm;
     // j.ratio: false — без сравнения с нагрузкой; {kg, of} — своя база в кг и подпись после «к» (подтягивания: {kg: вес тела, of:'весу тела'})
-    const arm=r.key==='shoulder'||r.key==='elbow', jr=r.j.ratio, base=jr===false?0:jr?jr.kg:(pose.sideKg||0)*(r.key==='L5'?2:1), ratio=base>.01?showKg/base:0;
-    const of=jr&&jr.of||'нагрузке на '+(r.key==='L5'?'весь снаряд':arm?'руку':'ногу');
-    const satTag=jm&&jm.resNm>2?` · <span style="color:#c93326;font-weight:600">предел сил (−${fmt0(jm.resNm)} Н·м)</span>`:jm&&jm.satN>0?` · <span style="color:#b85d19;font-weight:600">переток (пик 100% у ${jm.satN})</span>`:'';
-    row.querySelector('.mf').innerHTML=`${jm&&jm.has3d?'Мышцы (3D):':'Мышцы: ≈'} <b>${fmt0(showKg)} кг</b> · ${jm&&jm.has3d?'эфф. плечо':'плечо мышцы'} ${fmt1(showArm*100)} см${ratio>.05?` · <span title="во сколько раз больше нагрузки">×${fmt1(ratio)} к ${of}</span>`:''}${satTag}`;
+    const arm=r.key==='shoulder'||r.key==='elbow', jr=r.j.ratio, base=jr===false?0:jr?jr.kg:(pose.sideKg||0)*(r.key==='L5'||mk===2?2:1), ratio=base>.01?showKg/base:0;
+    const of=jr&&jr.of||((r.key==='L5'||mk===2)?'всему снаряду':'нагрузке на '+(arm?'руку':'ногу'));
+    const resShown=jm?jm.resNm*mk:0;
+    const satTag=resShown>2?` · <span style="color:#c93326;font-weight:600">предел сил (−${fmt0(resShown)} Н·м)</span>`:jm&&jm.satN>0?` · <span style="color:#b85d19;font-weight:600">переток (пик 100% у ${jm.satN})</span>`:'';
+    row.querySelector('.mf').innerHTML=`${jm&&jm.has3d?'Мышцы (3D):':'Мышцы: ≈'} <b>${fmt0(showKg)} кг</b> · ${jm&&jm.has3d?'эфф. плечо':'плечо мышцы'} ${fmt1(showArm*100)} см${ratio>.05?` · <span title="во сколько раз больше нагрузки">×${fmt1(ratio)} ${of.startsWith('всем')?'ко ':'к '}${of}</span>`:''}${satTag}`;
     const frEl=row.querySelector('.fr'), fr=pose.frontal&&pose.frontal[r.id];
     if(r.j.info){const h=r.j.info(r);frEl.hidden=!h;if(h&&frEl._h!==h){frEl.innerHTML=h;frEl._h=h;}continue;}   // своя строка сустава (составляющие момента и т. п.)
     if(r.key==='shoulder'){const P=pose.P,e=P.elL.clone().sub(P.shL),f=P.haL.clone().sub(P.elL);
@@ -3809,7 +3827,7 @@ function updateTags(){
   for(const k in TAGS)TAGS[k].style.display=show?'':'none';
   if(!show)return;
   const used=new Set(), list=[];
-  for(const r of shown(res)){const el=tag(r.id);used.add(r.id);el.style.display='';setTagHTML(el,`<i style="background:${C[r.key]};opacity:${jOp(r.j)}"></i>${r.j.tag||jLabel(r.j)} <b>${r.arm>=0?fmt1(r.arm*100)+' см':fmt0(r.abs)+' Н·м'}</b><span class="mk">${fmt0(r.mKg)} кг</span>`);list.push(placeTag(el,r.j.pos,r.j.tagOff||TAG_OFF[r.key]||[14,0]));}
+  for(const r of shown(res)){const el=tag(r.id),mk=jMult(r.j);used.add(r.id);el.style.display='';setTagHTML(el,`<i style="background:${C[r.key]};opacity:${jOp(r.j)}"></i>${r.j.tag||jLabel(r.j)} <b>${r.arm>=0?fmt1(r.arm*100)+' см':fmt0(r.abs*mk)+' Н·м'}</b><span class="mk">${fmt0(r.mKg*mk)} кг</span>`);list.push(placeTag(el,r.j.pos,r.j.tagOff||TAG_OFF[r.key]||[14,0]));}
   if(state.show.force){const el=tag('F');used.add('F');el.style.display='';const ln=pose.line;const p=ln.p.clone().addScaledVector(ln.d,-.3);setTagHTML(el,`<i></i>${pose.R!=null?'R':'F'} <b>${fmt0(pose.R!=null?pose.R:pose.F)} Н</b>`);list.push(placeTag(el,p,TAG_OFF.F));}
   const c0=state.show.force&&pose.contacts&&pose.contacts[0];
   if(c0&&c0.label){const el=tag('P');used.add('P');el.style.display='';setTagHTML(el,`<i style="background:${C.muted}"></i>${c0.label} <b>${Math.round(c0.need*100)}%</b>`);list.push(placeTag(el,c0.p.clone().addScaledVector(c0.push.clone().normalize(),.3),[12,8]));}
@@ -3840,7 +3858,7 @@ function loop(now){
 }
 
 /* ---- старт ---- */
-readTheme(); renderExList(); renderPresets(); renderAnthro();
+readTheme(); renderExList(); renderLevel(); renderPresets(); renderAnthro();
 resize(); selectEx('squat'); fitView('q34',false);
 samples=computeSamples(); samplesDirty=false; started=true;
 window.__pm={buildNow,analyze,state,GRIP_W,EX,BODY,ANAT_CORE,mPoint,mPathOf:mPath,mArmFD,solveMuscles,MMESH,coreHit,coresFor,get A(){return A;},camera,controls,MDEF,segFrames,muscleState,restLengths,get MS(){return MS;},get res(){return res;},get pose(){return pose;},redraw(){dirty=true;samplesDirty=true;},mArmVec,freeSide,hideEquip(){if(equip)for(const o of equip.objs)o.visible=false;},hideRings(){for(const o of ARMS)o.ring.visible=false;},updateMuscles};
