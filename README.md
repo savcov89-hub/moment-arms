@@ -5,7 +5,7 @@
 Один файл: `index.html` (без сборки). three.js 0.147 подключается с CDN jsDelivr — нужен интернет.
 
 ## Запуск
-Открыть `index.html` в браузере или `python3 -m http.server`.
+Запустить локальный HTTP-сервер из папки проекта: `python -m http.server 8765` (или `python3 -m http.server`) и открыть `http://127.0.0.1:8765/` в браузере. При открытии напрямую через `file://` браузер блокирует загрузку бинарных 3D-сеток (`skeleton.bin`, `head2.bin`) по CORS — в этом случае автоматически включается упрощённый опорный манекен под мышцами. После первого открытия по HTTP/HTTPS приложение кэшируется Service Worker (`sw.js`) и работает офлайн.
 
 ## GitHub Pages
 Settings → Pages → Deploy from branch → `main` / root.

@@ -13,13 +13,16 @@ OUT = ROOT / 'assets' / 'muscles.js'
 REGIONS = {
     # README корпуса: с 46 Н/см² максимум разгибания 127 Н·м против 236–241 у мужчин; 100 даёт 276 (Favier 2021, Bruno 2015)
     'trunk': {'sigma': 100, 'alt_path': {'rectus_abdominis': 'alt_path_ct'}},
-    # README рук: PCSA = Fmax MoBL-ARMS / 50,8 Н/см² (Saul 2015). Поправка групп к измеренной силе (README, «Сила мышц в сумме»):
-    # сгибатели локтя × 0,6, разгибатели × 1,3, отводящие плеча × 1,6, приводящие × 0,8
+    # README рук: PCSA = Fmax MoBL-ARMS / 50,8 Н/см² (Saul 2015). Поправка групп к измеренной силе и МРТ-объёмам молодых взрослых (Holzbaur 2007):
+    # сгибатели локтя × 0,75, односуставные разгибатели локтя × 1,3 (длинная головка × 1,0, чтобы не перетягивать разгибание плеча у широчайшей),
+    # отводящие плеча × 1,6, широчайшая × 1,35 и большая круглая × 2,0 (в MoBL их PCSA занижен относительно МРТ), грудные × 0,85
     'arms': {'sigma': 50.8, 'strength': {
-        **dict.fromkeys(['biceps_long', 'biceps_short', 'brachialis', 'brachioradialis', 'pronator_teres'], .6),
-        **dict.fromkeys(['triceps_long', 'triceps_lateral', 'triceps_medial', 'anconeus'], 1.3),
+        **dict.fromkeys(['biceps_long', 'biceps_short', 'brachialis', 'brachioradialis', 'pronator_teres'], .75),
+        **dict.fromkeys(['triceps_lateral', 'triceps_medial', 'anconeus'], 1.3),
         **dict.fromkeys(['deltoid_middle', 'supraspinatus'], 1.6),
-        **dict.fromkeys(['lat_dorsi_thoracic', 'lat_dorsi_lumbar', 'lat_dorsi_iliac', 'teres_major', 'pec_major_sternal', 'pec_major_abdominal'], .8)},
+        **dict.fromkeys(['lat_dorsi_thoracic', 'lat_dorsi_lumbar', 'lat_dorsi_iliac'], 1.35),
+        'teres_major': 2.0,
+        **dict.fromkeys(['pec_major_sternal', 'pec_major_abdominal'], .85)},
         # плечелучевая: путь по точкам прикрепления MoBL (extra.path_anatomical без точек огибания), а не подогнанная прямая
         # начало → шиловидный отросток. Промежуточная точка на лучевой кости (t 0,45) при повороте предплечья уходит назад,
         # поэтому путь даёт и пронацию, и нейтраль, и супинацию: rms 0,19 / 0,17 / 0,66 см против 0,68 / 0,55 / 1,45 у прямой
@@ -181,7 +184,7 @@ def merge_psoas(muscles):
         m['path'] = m['path'][:k + 1] + legs['path'][1:]
         m['wp'] = [[w[0] + k] + w[1:] for w in legs['wp']]
         m['arms'] = {**m['arms'], **legs['arms']}
-        m.update(r='legs', hf=legs.get('hf', 0), pcsa=round(legs['pcsa'] * m['pcsa'] / total, 2), sig=legs['sig'], vr=legs['vr'], lf=legs['lf'], pen=legs['pen'])
+        m.update(r='legs', group=legs['group'], hf=legs.get('hf', 0), pcsa=round(legs['pcsa'] * m['pcsa'] / total, 2), sig=legs['sig'], vr=legs['vr'], lf=legs['lf'], pen=legs['pen'])
     return [m for m in muscles if m['id'] != 'iliopsoas_psoas']
 
 
