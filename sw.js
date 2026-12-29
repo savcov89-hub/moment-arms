@@ -1,11 +1,11 @@
-const CACHE = 'plecho-sily-3d-v3';
+const CACHE = 'plecho-sily-3d-v5';
 const PRECACHE = [
   './',
   './index.html',
   './manifest.webmanifest',
   './assets/muscles.js?v=2',
   './assets/anatomy_forms.css?v=1',
-  './assets/anatomy_forms.js?v=1',
+  './assets/anatomy_forms.js?v=3',
   './assets/skeleton.bin',
   './assets/head2.bin',
   './assets/head2.jpg',

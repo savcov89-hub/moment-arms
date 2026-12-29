@@ -1,8 +1,10 @@
 /* ============================================================================
    «Анатомия и формы» — модульный 3D-симулятор для «Плечо силы 3D»
-   Использует реальные 3D-кости OpenSim (skeleton.bin), 3D-мышцы (muscles.js)
-   и процедурный силуэт с шейдером Френеля.
-   Реестр зон: window.anatomyZones (легко добавлять спину, грудь, руки, икры).
+   Реальный 3D-скелет OpenSim (skeleton.bin) + костно-привязанные 3D-мышцы
+   (каждая точка начала/прикрепления трансформируется той же 4×4 матрицей,
+   что и соответствующая кость) + сглаженная органическая геометрия мышц
+   (Catmull-Rom, конусные сухожилия, облегание ядер) + Френель-силуэт.
+   Реестр зон: window.anatomyZones (модульный, легко добавлять новые зоны).
    ============================================================================ */
 (function () {
   'use strict';
@@ -12,7 +14,7 @@
 
   const {
     THREE, renderer, scene, camera, controls, stage, tagsEl,
-    SKEL, MDEF, MREF, BODY, MAT, segFrames, segMatrix, mPath, drawMuscle,
+    SKEL, MDEF, MREF, BODY, segMatrix,
   } = HOST;
 
   const D = Math.PI / 180;
@@ -99,7 +101,7 @@
     defaultCompareView: 'side',
     highlightMuscles: {
       primary: /^glute_max/,
-      secondary: /^(glute_med|glute_min|tfl|hamstrings_)/,
+      secondary: /^(glute_med|tfl|hamstrings_)/,
     },
     lockedMuscleKeys: ['gluteVolume'],
     params: [
@@ -163,10 +165,7 @@
         { label: 'Верхняя полка', value: s.shelfLabel, tone: s.shelfScore >= 0.68 ? 'good' : '' },
       ];
     },
-    shortMetric: (p) => {
-      const s = computeGluteStats(p);
-      return `Т/Б ${s.whr.toFixed(2)}`;
-    },
+    shortMetric: (p) => `Т/Б ${computeGluteStats(p).whr.toFixed(2)}`,
     explain: (p, cmp) => {
       const s = computeGluteStats(p);
       const bullets = [];
@@ -306,10 +305,7 @@
         { label: 'Шея / трап.', value: s.neckLabel },
       ];
     },
-    shortMetric: (p) => {
-      const s = computeShoulderStats(p);
-      return `V ${s.vRatio.toFixed(2)}`;
-    },
+    shortMetric: (p) => `V ${computeShoulderStats(p).vRatio.toFixed(2)}`,
     explain: (p, cmp) => {
       const s = computeShoulderStats(p);
       const bullets = [];
@@ -396,13 +392,13 @@
     });
   }
 
-  /* ================= 2. 3D-материалы (Френель-силуэт, кости, мышцы) ================= */
+  /* ================= 2. 3D-материалы (органичные бархатистые мышцы + Френель-силуэт) ================= */
 
   function makeShellMaterial(hex, alphaCenter, alphaRim) {
     const mat = new THREE.MeshStandardMaterial({
       color: hex,
-      roughness: 0.62,
-      metalness: 0.02,
+      roughness: 0.64,
+      metalness: 0.0,
       transparent: true,
       opacity: 1,
       depthWrite: false,
@@ -428,20 +424,21 @@
     return mat;
   }
 
+  // Organic anatomical ecorché muscle shader: velvety fibers, soft warm fascia, subtle subsurface wrap lighting
   function makeFormsMuscleMaterial(opacity) {
     const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.52,
+      roughness: 0.62,
       metalness: 0.0,
       transparent: opacity < 0.99,
       opacity,
       depthWrite: opacity >= 0.99,
     });
     const u = {
-      uMus: { value: new THREE.Color(0x9a413b) },
-      uTend: { value: new THREE.Color(0xcbd1d8) },
-      uHot: { value: new THREE.Color(0xdd3e2c) },
-      uGlow: { value: new THREE.Color(0xff5a3c) },
+      uMus: { value: new THREE.Color(0x944844) },   // context muscles (calm anatomical rose-mahogany)
+      uTend: { value: new THREE.Color(0xdad0c5) },  // warm ivory-pearl tendon/fascia (no harsh grey)
+      uHot: { value: new THREE.Color(0xcf4338) },   // target zone highlight (rich crimson, natural not neon)
+      uSub: { value: new THREE.Color(0x6e2420) },   // soft warm subsurface shadow fill
     };
     mat.userData.u = u;
     mat.onBeforeCompile = (sh) => {
@@ -450,37 +447,146 @@
         'attribute float act;\nattribute float tend;\nattribute vec2 muv;\nvarying float vAct;\nvarying float vTend;\nvarying vec2 vMU;\n' +
         sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvAct=act;vTend=tend;vMU=muv;');
       sh.fragmentShader =
-        'uniform vec3 uMus;\nuniform vec3 uTend;\nuniform vec3 uHot;\nuniform vec3 uGlow;\nvarying float vAct;\nvarying float vTend;\nvarying vec2 vMU;\n' +
+        'uniform vec3 uMus;\nuniform vec3 uTend;\nuniform vec3 uHot;\nuniform vec3 uSub;\nvarying float vAct;\nvarying float vTend;\nvarying vec2 vMU;\n' +
         sh.fragmentShader
           .replace(
             '#include <color_fragment>',
-            '#include <color_fragment>\nfloat fib=.9+.1*sin(vMU.x*6.2832*16.+sin(vMU.y*23.)*.8);\nvec3 mus=mix(uMus,uHot,smoothstep(0.,1.,vAct))*fib;\ndiffuseColor.rgb*=mix(mus,uTend,vTend);',
+            `#include <color_fragment>
+             float f1 = sin(vMU.x * 6.2832 * 14.0 + sin(vMU.y * 15.0) * 0.65);
+             float f2 = sin(vMU.x * 6.2832 * 29.0 + vMU.y * 5.0);
+             float fib = 0.945 + 0.038 * f1 + 0.017 * f2;
+             vec3 mus = mix(uMus, uHot, smoothstep(0.0, 1.0, vAct)) * fib;
+             diffuseColor.rgb *= mix(mus, uTend, vTend * 0.82);`,
           )
           .replace(
             '#include <emissivemap_fragment>',
-            '#include <emissivemap_fragment>\ntotalEmissiveRadiance+=uGlow*.28*vAct*vAct*(1.-vTend);',
+            `#include <emissivemap_fragment>
+             float ndvM = clamp(abs(dot(normalize(vViewPosition), normalize(normal))), 0.0, 1.0);
+             float wrapFill = 0.14 + 0.12 * (1.0 - ndvM);
+             totalEmissiveRadiance += mix(uSub, uHot, vAct * 0.55) * wrapFill * (1.0 - vTend * 0.7);`,
           );
     };
     return mat;
   }
 
   const FMAT = {
-    bone: new THREE.MeshStandardMaterial({ color: 0xefe5ce, roughness: 0.48, metalness: 0.02, side: THREE.DoubleSide }),
-    shellSkin: makeShellMaterial(0xc8a48c, 0.16, 0.62),
+    bone: new THREE.MeshStandardMaterial({ color: 0xf0e6d0, roughness: 0.46, metalness: 0.02, side: THREE.DoubleSide }),
+    shellSkin: makeShellMaterial(0xc8a48c, 0.14, 0.58),
     shellXray: makeShellMaterial(0x7ca2c4, 0.04, 0.42),
     muscSolid: makeFormsMuscleMaterial(1.0),
-    muscGhost: makeFormsMuscleMaterial(0.22),
+    muscGhost: makeFormsMuscleMaterial(0.20),
     pin: new THREE.MeshBasicMaterial({ color: 0xe63d2f, depthTest: false }),
     pinRing: new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }),
-    datum: new THREE.LineBasicMaterial({ color: 0x808a90, transparent: true, opacity: 0.34 }),
-    datumAccent: new THREE.LineBasicMaterial({ color: 0xd94336, transparent: true, opacity: 0.44 }),
+    datum: new THREE.LineBasicMaterial({ color: 0x808a90, transparent: true, opacity: 0.30 }),
+    datumAccent: new THREE.LineBasicMaterial({ color: 0xd94336, transparent: true, opacity: 0.40 }),
   };
 
-  // Keep visible superficial/structural muscles (~58 muscles per side) for fast crisp 3D morphing
-  const KEEP_MUSCLE = /^(glute_|tfl$|hamstrings_|quads_|adductor_(longus|magnus_isch|gracilis)|sartorius$|calf_gastroc|calf_soleus|shin_tibialis_anterior|es_iliocostalis|es_longissimus|rectus_abdominis|ext_oblique_|lat_dorsi_|pec_major_|deltoid_|trap_|teres_major|infraspinatus|biceps_|triceps_|brachialis|brachioradialis)/;
+  // Curated clean superficial anatomical ecorché layer:
+  // Flagship broad/sculpted muscles (glute_max, glute_med, deltoid, trapezius, pec_major, lat_dorsi)
+  // are built as seamless continuous 3D anatomical sheets (SCULPT_SPECS) welded directly to boneMat.*;
+  // limb & deep/core muscles use smoothed OpenSim paths welded to the same boneMat.*.
+  const KEEP_MUSCLE = /^(tfl$|hamstrings_|quads_(rectus|vastus_lat|vastus_med)|adductor_(longus|magnus_isch|gracilis)|sartorius$|calf_gastroc|calf_soleus|shin_tibialis_anterior|es_iliocostalis_lumborum|es_longissimus_thoracis$|rectus_abdominis|ext_oblique_|teres_major|infraspinatus|biceps_|triceps_(long|lateral)|brachialis|brachioradialis)/;
   const FORMS_MDEF = MDEF.filter((m) => KEEP_MUSCLE.test(m.id));
-  const MNR = 12;
-  const MNL = 22;
+
+  // Seamless sculpted 3D anatomical sheet specs (closed rounded manifold, NU fibers × NV length)
+  const SCULPT_SPECS = [
+    { id: 'glute_max', nu: 22, nv: 22, fibers: 5.5, primaryZone: 'glutes', secondaryZone: null },
+    { id: 'glute_med', nu: 16, nv: 16, fibers: 3.8, primaryZone: null, secondaryZone: 'glutes' },
+    { id: 'deltoid', nu: 24, nv: 20, fibers: 5.2, primaryZone: 'shoulders', secondaryZone: null },
+    { id: 'trapezius', nu: 22, nv: 18, fibers: 5.0, primaryZone: null, secondaryZone: 'shoulders' },
+    { id: 'pec_major', nu: 20, nv: 18, fibers: 4.5, primaryZone: null, secondaryZone: 'shoulders' },
+    { id: 'lat_dorsi', nu: 22, nv: 20, fibers: 5.2, primaryZone: null, secondaryZone: 'shoulders' },
+  ];
+
+  // Higher-resolution silky-smooth muscle mesh density for limb/core muscles
+  const MNR = 18;
+  const MNL = 28;
+  const COS_RING = Array.from({ length: MNR + 1 }, (_, i) => Math.cos((i / MNR) * Math.PI * 2));
+  const SIN_RING = Array.from({ length: MNR + 1 }, (_, i) => Math.sin((i / MNR) * Math.PI * 2));
+
+  // Anatomical layer ordering so overlapping superficial muscles never clip into deeper ones
+  const FLAYER = {
+    tfl: 0.6, sartorius: 0.9, quads_rectus_femoris: 0.7,
+    quads_vastus_lateralis: 0.2, quads_vastus_medialis: 0.2,
+    hamstrings_biceps_long: 0.5, hamstrings_semitendinosus: 0.5, hamstrings_semimembranosus: -0.2, hamstrings_biceps_short: -0.4,
+    rectus_abdominis: 0.2, ext_oblique_anterior: 0.25, ext_oblique_lateral: 0.2,
+    es_iliocostalis_lumborum: -0.3, es_longissimus_thoracis: -0.3,
+    infraspinatus: -0.3, teres_major: -0.1,
+    biceps_long: -0.4, biceps_short: -0.4, triceps_long: -0.45, triceps_lateral: 0.35, brachialis: -0.5, brachioradialis: 0.5,
+  };
+
+  // Visual smoothing overrides for limb & core muscles (sleek abdominal wall & erectors, tucked upper-arm origins!)
+  const FVIS = {
+    biceps_long: { w: [0.020, 0.032, 0.016], th: 0.022, belly: [0.22, 0.84], apo: 0 },
+    biceps_short: { w: [0.020, 0.030, 0.016], th: 0.020, belly: [0.24, 0.84], apo: 0 },
+    triceps_long: {
+      w: [0.022, 0.036, 0.020], th: 0.024, belly: [0.20, 0.80], apo: 0,
+      cleanPath: [['trunk', 0.94, -0.022, 0.168], ['ua', 0.16, -0.022, -0.008], ['ua', 0.56, -0.026, -0.010], ['fa', 0.02, -0.022, -0.004]],
+    },
+    tfl: {
+      w: [0.044, 0.048, 0.024], th: 0.018, belly: [0.05, 0.68], apo: 0.15,
+      cleanPath: [['hipj', 0.24, 0.044, 0.044], ['thigh', 0.08, 0.024, 0.058], ['thigh', 0.34, 0.010, 0.052]],
+    },
+    rectus_abdominis: {
+      w: [0.044, 0.050, 0.042], th: 0.011, belly: [0.06, 0.92], apo: 0,
+      cleanPath: [['spine', 0.68, 0.066, 0.026], ['spine', 0.44, 0.072, 0.028], ['spine', 0.22, 0.066, 0.026], ['hipj', -0.02, 0.024, -0.062]],
+    },
+    ext_oblique_anterior: {
+      w: [0.062, 0.066, 0.046], th: 0.010, belly: [0.08, 0.88], apo: 0.15,
+      cleanPath: [['spine', 0.58, 0.042, 0.108], ['spine', 0.40, 0.052, 0.098], ['spine', 0.22, 0.052, 0.074], ['hipj', 0.16, 0.048, 0.012]],
+    },
+    ext_oblique_lateral: {
+      w: [0.054, 0.058, 0.044], th: 0.010, belly: [0.08, 0.88], apo: 0.15,
+      cleanPath: [['spine', 0.54, -0.008, 0.122], ['spine', 0.38, -0.002, 0.114], ['spine', 0.24, 0.004, 0.102], ['hipj', 0.24, 0.010, 0.048]],
+    },
+    es_iliocostalis_lumborum: { w: [0.036, 0.038, 0.030], th: 0.016, belly: [0.08, 0.90], apo: 0 },
+    es_longissimus_thoracis: { w: [0.034, 0.036, 0.028], th: 0.015, belly: [0.08, 0.90], apo: 0 },
+  };
+
+  /**
+   * Builds closed manifold BufferGeometry for a sculpted anatomical muscle sheet:
+   * - Ring around cross-section has nRing = nu * 2 segments:
+   *   0..nu = outer surface (u: 0 -> 1), nu..2*nu = inner surface (u: 1 -> 0)
+   *   giving seamless rounded anatomical edges and guaranteed outward normals on both L & R!
+   */
+  function createSculptSheetGeo(spec, side) {
+    const nRing = spec.nu * 2;
+    const nv = spec.nv;
+    const nVerts = (nv + 1) * (nRing + 1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nVerts * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nVerts * 3), 3));
+    g.setAttribute('act', new THREE.BufferAttribute(new Float32Array(nVerts), 1));
+    g.setAttribute('tend', new THREE.BufferAttribute(new Float32Array(nVerts), 1));
+
+    const uv = new Float32Array(nVerts * 2);
+    for (let j = 0; j <= nv; j++) {
+      const v = j / nv;
+      for (let i = 0; i <= nRing; i++) {
+        const theta = (i / nRing) * Math.PI * 2;
+        const u = 0.5 - 0.5 * Math.cos(theta);
+        const idx = j * (nRing + 1) + i;
+        uv[idx * 2] = u * spec.fibers;
+        uv[idx * 2 + 1] = v;
+      }
+    }
+    g.setAttribute('muv', new THREE.BufferAttribute(uv, 2));
+
+    const flip = side === 'R';
+    const indices = [];
+    for (let j = 0; j < nv; j++) {
+      for (let i = 0; i < nRing; i++) {
+        const a = j * (nRing + 1) + i;
+        const b = a + 1;
+        const c = a + (nRing + 1);
+        const d = c + 1;
+        if (!flip) indices.push(a, b, c, b, d, c);
+        else indices.push(a, c, b, b, c, d);
+      }
+    }
+    g.setIndex(indices);
+    return g;
+  }
 
   /* ================= 3. Процедурная гладкая 3D-оболочка силуэта ================= */
 
@@ -500,10 +606,10 @@
     return g;
   }
 
-  /* ================= 4. 3D-риг человека (кости + мышцы + силуэт + пины) ================= */
+  /* ================= 4. 3D-риг человека (матрично-привязанные кости + мышцы + силуэт) ================= */
 
-  const PIN_GEO = new THREE.SphereGeometry(0.010, 14, 10);
-  const RING_GEO = new THREE.SphereGeometry(0.014, 14, 10);
+  const PIN_GEO = new THREE.SphereGeometry(0.009, 14, 10);
+  const RING_GEO = new THREE.SphereGeometry(0.013, 14, 10);
   const HEAD_FALLBACK_GEO = new THREE.SphereGeometry(1, 24, 18);
 
   class FormsRig {
@@ -521,11 +627,13 @@
       this.spineOrig = null;
       this.spineMesh = null;
       this.muscMeshes = { L: [], R: [] };
+      this.sculptMeshes = { L: {}, R: {} };
       this.pins = [];
       this.callouts = [];
       this.headMesh = null;
 
       this._buildMuscles();
+      this._buildSculptSheets();
       this._buildShell();
       this._buildPins();
       this._buildDatums();
@@ -543,7 +651,9 @@
           g.setAttribute('act', new THREE.BufferAttribute(new Float32Array(nv), 1));
           g.setAttribute('tend', new THREE.BufferAttribute(new Float32Array(nv), 1));
           const uv = new Float32Array(nv * 2);
-          const wRef = (Array.isArray(m.w) ? Math.max(...m.w) : m.w) / 0.05;
+          const vis = FVIS[m.id];
+          const wSpec = (vis && vis.w) || m.w;
+          const wRef = (Array.isArray(wSpec) ? Math.max(...wSpec) : wSpec) / 0.05;
           for (let j = 0; j <= MNL; j++) {
             for (let i = 0; i <= MNR; i++) {
               const v = j * (MNR + 1) + i;
@@ -572,16 +682,29 @@
       }
     }
 
+    _buildSculptSheets() {
+      for (const s of ['L', 'R']) {
+        for (const spec of SCULPT_SPECS) {
+          const g = createSculptSheetGeo(spec, s);
+          const mesh = new THREE.Mesh(g, FMAT.muscSolid);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+          mesh.userData.spec = spec;
+          this.muscGroup.add(mesh);
+          this.sculptMeshes[s][spec.id] = mesh;
+        }
+      }
+    }
+
     _buildShell() {
-      // 1. Continuous torso + pelvis + glutes + neck loft
-      this.torsoRings = 56;
-      this.torsoSegs = 48;
+      this.torsoRings = 60;
+      this.torsoSegs = 52;
       this.torsoGeo = createLoftGeometry(this.torsoRings, this.torsoSegs);
       this.torsoMesh = new THREE.Mesh(this.torsoGeo, FMAT.shellSkin);
       this.torsoMesh.renderOrder = 3;
       this.shellGroup.add(this.torsoMesh);
 
-      // 2. Paired legs (thigh -> knee -> ankle)
       this.legRings = 28;
       this.legSegs = 24;
       this.legMeshes = {};
@@ -593,7 +716,6 @@
         this.legMeshes[s] = m;
       }
 
-      // 3. Paired arms + deltoid cap (acromion -> deltoid -> biceps/triceps -> forearm)
       this.armRings = 28;
       this.armSegs = 24;
       this.armMeshes = {};
@@ -605,7 +727,6 @@
         this.armMeshes[s] = m;
       }
 
-      // 4. Fallback sculpted head (replaced cleanly when head2.bin loads)
       this.headFallback = new THREE.Mesh(HEAD_FALLBACK_GEO, FMAT.shellSkin);
       this.headFallback.scale.set(0.095, 0.115, 0.082);
       this.headFallback.renderOrder = 3;
@@ -627,7 +748,6 @@
     }
 
     _buildDatums() {
-      // Subtle 3D horizontal reference rings around figure at fixed neutral landmark heights
       this.datumLines = [];
       for (let i = 0; i < 4; i++) {
         const pts = [];
@@ -687,6 +807,11 @@
           m.material = xray ? FMAT.muscGhost : FMAT.muscSolid;
           m.castShadow = !xray;
         }
+        for (const id in this.sculptMeshes[s]) {
+          const sm = this.sculptMeshes[s][id];
+          sm.material = xray ? FMAT.muscGhost : FMAT.muscSolid;
+          sm.castShadow = !xray;
+        }
       }
       this.skelGroup.visible = true;
       this.pinGroup.visible = xray;
@@ -703,15 +828,16 @@
       const g = computeGluteStats(gp);
       const sh = computeShoulderStats(sp);
 
-      // 1. Standing anatomical dimensions (meters)
-      const H = 1.76;
+      // 1. Standing anatomical dimensions (meters, +X front, +Y up, +Z left)
       const ah = 0.08;
       const shankL = 0.43;
       const thighL = 0.435;
       const hipY = ah + shankL + thighL; // 0.945 m
-      const trunkL = 0.505;
-      const shY0 = hipY + trunkL; // 1.450 m
-      const headY = shY0 + 0.215;
+      const trunkL = MREF.trunk; // 0.5184 m — exact match to OpenSim trunk scale = 1.0!
+      const shY0 = hipY + trunkL; // 1.4634 m
+      const headY = shY0 + 0.212;
+      const uaL = MREF.ua; // 0.3348 m
+      const faL = MREF.fa; // 0.342 m
 
       // Pelvis width & height
       const hipHalfW0 = 0.090;
@@ -719,35 +845,81 @@
       const pelvisZScale = (hipHalfW / hipHalfW0) * (1 + g.tW * 0.08);
       const pelvisVertScale = 1 + g.tH * 0.28;
 
-      // Anterior pelvic tilt (around +Z by -tiltRad: top -> +X front, sacrum -> -X back & +Y up)
+      // Anterior pelvic tilt around hipY (+Z axis by -tiltRad: top -> +X front, sacrum -> -X back & +Y up)
       const tiltDeg = lerp(4, 28, gp.lumbarLordosis / 100);
       const tiltRad = tiltDeg * D;
       const qApt = new THREE.Quaternion().setFromAxisAngle(V(0, 0, 1), -tiltRad);
+      const mApt = new THREE.Matrix4().makeTranslation(0, hipY, 0)
+        .multiply(new THREE.Matrix4().makeRotationFromQuaternion(qApt))
+        .multiply(new THREE.Matrix4().makeTranslation(0, -hipY, 0));
 
-      // Ribcage width & depth
+      // Sacrum height & posterior projection
+      const sacrumUp = g.tSH * 0.032 + g.tH * 0.020;
+      const sacrumBack = g.tSP * 0.030;
+      const sacrumPitch = g.tSP * 12 * D;
+
+      // Lumbar spine smooth deformation function (used identically for spine bone mesh AND spinal muscle points!)
+      const lordArch = lerp(-0.006, 0.044, gp.lumbarLordosis / 100);
+      const s1ShiftY = -sacrumBack * 0.35 + Math.sin(tiltRad) * 0.055;
+      const spineDeltaY = (ox) => {
+        if (ox >= 0.40) return 0;
+        const u = clamp((ox - 0.142) / (0.39 - 0.142), 0, 1);
+        return lordArch * Math.sin(u * Math.PI) + s1ShiftY * (1 - u) * (1 - u);
+      };
+
+      // Ribcage width & depth (anchored posteriorly near spine y = -0.058)
       const ribZScale = 1 + sh.tRC * 0.24;
       const ribXScale = 1 + sh.tRC * 0.25;
+      const ribOuterZ = 0.132 * ribZScale;
 
-      // Clavicle length & frontal slope angle
+      // ---- WELDED SHOULDER GIRDLE KINEMATIC CHAIN ----
+      // Sternoclavicular joint moves forward strictly with the manubrium of the scaled ribcage!
+      const scPivot = V(0.525, 0.015, 0.014);
+      const dyStern = (ribXScale - 1) * (scPivot.y - (-0.058)); // exact ribs transform at SC!
       const clavScale = 1 + sh.tCL * 0.28;
       const clavRad = lerp(-13, 13, sp.clavicleAngle / 100) * D;
-      const clavDx0 = 0.017;
-      const clavDz0 = 0.139;
-      const dxAcrom = (clavDx0 * Math.cos(clavRad) + clavDz0 * clavScale * Math.sin(clavRad)) - clavDx0;
-      const dzAcrom = (-clavDx0 * Math.sin(clavRad) + clavDz0 * clavScale * Math.cos(clavRad)) - clavDz0;
+      // Gentle yaw so lateral clavicle clears barrel ribcage cleanly without detaching from scapula
+      const clavTipLocal0 = V(0.542, -0.008, 0.153);
+      const mClavLocal = new THREE.Matrix4()
+        .makeTranslation(scPivot.x, scPivot.y + dyStern, scPivot.z)
+        .multiply(new THREE.Matrix4().makeRotationY(clavRad))
+        .multiply(new THREE.Matrix4().makeScale(1, 1, clavScale))
+        .multiply(new THREE.Matrix4().makeTranslation(-scPivot.x, -scPivot.y, -scPivot.z));
+      const clavTipAfter = clavTipLocal0.clone().applyMatrix4(mClavLocal);
+      // Ensure shoulder lateral width clears wide barrel ribcage smoothly
+      const minAcromZ = ribOuterZ + 0.018;
+      const extraOutZ = Math.max(0, minAcromZ - clavTipAfter.z);
+      if (extraOutZ > 0) {
+        const stretchZ = (clavTipAfter.z + extraOutZ - scPivot.z) / Math.max(0.05, clavTipAfter.z - scPivot.z);
+        mClavLocal.copy(
+          new THREE.Matrix4()
+            .makeTranslation(scPivot.x, scPivot.y + dyStern, scPivot.z)
+            .multiply(new THREE.Matrix4().makeRotationY(clavRad))
+            .multiply(new THREE.Matrix4().makeScale(1, 1, clavScale * stretchZ))
+            .multiply(new THREE.Matrix4().makeTranslation(-scPivot.x, -scPivot.y, -scPivot.z)),
+        );
+      }
+      const acromLocal = clavTipLocal0.clone().applyMatrix4(mClavLocal);
+      const dxAcrom = acromLocal.x - clavTipLocal0.x;
+      const dyAcrom = acromLocal.y - clavTipLocal0.y;
+      const dzAcrom = acromLocal.z - clavTipLocal0.z;
 
-      const shY = shY0 + dxAcrom;
-      const ribOuterZ = 0.132 * ribZScale;
-      const shHalfW = Math.max(0.186 + dzAcrom, ribOuterZ + 0.036);
-      const uaL = 0.318;
-      const faL = 0.275;
+      // Scapula translates by the EXACT SAME 3D acromioclavicular displacement -> 100% fused!
+      const mScapLocal = new THREE.Matrix4().makeTranslation(dxAcrom, dyAcrom, dzAcrom);
 
-      // Relaxed athletic standing pose P
-      const armOut = Math.max(0.028, (ribOuterZ + 0.044) - shHalfW);
+      // Glenohumeral joint (humeral head center) computed DIRECTLY through scapula's exact transform!
+      const glenoidLocal0 = V(0.514, -0.008, 0.184);
+      const glenoidLocal = glenoidLocal0.clone().applyMatrix4(mScapLocal);
+      const shX = glenoidLocal.y;
+      const shY = hipY + glenoidLocal.x;
+      const shHalfW = glenoidLocal.z;
+
+      // 2. Standing joint pose P derived strictly from the exact kinematic chain!
+      const armOut = Math.max(0.022, (ribOuterZ + 0.044) - shHalfW);
       const P = {
         hipMid: V(0, hipY, 0),
         shMid: V(0, shY0, 0),
-        head: V(0.012, headY, 0),
+        head: V(0.010, headY, 0),
       };
       for (const [s, k] of [['L', 1], ['R', -1]]) {
         const footZ = Math.max(0.082, hipHalfW * 0.96);
@@ -756,58 +928,98 @@
         P['hip' + s] = V(0, hipY, hipHalfW * k);
         P['heel' + s] = V(-0.055, 0, footZ * k);
         P['toe' + s] = V(0.185, 0, footZ * k);
-        P['sh' + s] = V(-0.008, shY, shHalfW * k);
-        P['el' + s] = V(-0.014, shY - uaL, (shHalfW + armOut) * k);
-        P['ha' + s] = V(0.018, shY - uaL - faL, (shHalfW + armOut + 0.015) * k);
+        P['sh' + s] = V(shX, shY, shHalfW * k);
+        P['el' + s] = V(shX - 0.006, shY - uaL, (shHalfW + armOut) * k);
+        P['ha' + s] = V(shX + 0.024, shY - uaL - faL, (shHalfW + armOut + 0.014) * k);
       }
 
       const pose = { P, u: V(0, 1, 0), front: V(1, 0, 0) };
-      const fr = { L: this._makeFrames(pose, 'L', hipHalfW, shHalfW, trunkL, thighL, shankL, uaL, faL), R: this._makeFrames(pose, 'R', hipHalfW, shHalfW, trunkL, thighL, shankL, uaL, faL) };
+      const fr = {
+        L: this._makeFrames(pose, 'L', hipHalfW, shHalfW, trunkL, thighL, shankL, uaL, faL),
+        R: this._makeFrames(pose, 'R', hipHalfW, shHalfW, trunkL, thighL, shankL, uaL, faL),
+      };
 
-      // 2. Update real OpenSim 3D Skeleton meshes!
+      // 3. Build EXACT authoritative 4×4 Bone Matrices ONCE (shared by BOTH 3D skeleton meshes AND 3D muscles AND X-ray pins!)
       const SKREF = {
         trunk: MREF.trunk, spine: MREF.trunk, pelvis: MREF.trunk, hipj: MREF.trunk,
         thigh: MREF.thigh, shank: MREF.shank, foot: MREF.foot, ua: MREF.ua, fa: MREF.fa,
       };
       const mTmpA = new THREE.Matrix4();
       const mTmpB = new THREE.Matrix4();
-      const mApt = new THREE.Matrix4().makeTranslation(0, hipY, 0)
-        .multiply(new THREE.Matrix4().makeRotationFromQuaternion(qApt))
-        .multiply(new THREE.Matrix4().makeTranslation(0, -hipY, 0));
+      const boneMat = {
+        pelvis: {}, clavicle: {}, scapula: {}, femur: {}, tibia: {}, humerus: {}, ulna: {}, foot: {},
+        sacrum: new THREE.Matrix4(),
+        spine: new THREE.Matrix4(),
+        ribs: new THREE.Matrix4(),
+      };
 
-      // Sacrum shift parameters in pelvis frame
-      const sacrumUp = g.tSH * 0.032 + g.tH * 0.022;
-      const sacrumBack = g.tSP * 0.030;
-      const sacrumPitch = g.tSP * 12 * D;
+      // Spine base matrix (midline, s='L')
+      segMatrix({ ...fr.L.spine, sa: 1, sl: 1 }, MREF.trunk, boneMat.spine, 0);
 
-      // Deform real OpenSim spine lumbar region smoothly with anterior pelvic tilt / lordosis!
+      // Sacrum matrix (midline, tilted by mApt + sacrum height + posterior projection & pitch)
+      segMatrix({ ...fr.L.pelvis, sa: 1, sl: 1 + g.tW * 0.16, L: MREF.trunk }, MREF.trunk, boneMat.sacrum, 0);
+      mTmpA.makeTranslation(sacrumUp, -sacrumBack, 0);
+      mTmpB.makeTranslation(0.15, -0.05, 0)
+        .multiply(new THREE.Matrix4().makeRotationZ(-sacrumPitch))
+        .multiply(new THREE.Matrix4().makeTranslation(-0.15, 0.05, 0));
+      boneMat.sacrum.multiply(mTmpA).multiply(mTmpB).premultiply(mApt);
+
+      // Ribs matrix (midline, anchored at posterior spine y = -0.058)
+      segMatrix({ ...fr.L.spine, sa: 1, sl: 1 }, MREF.trunk, boneMat.ribs, 0);
+      mTmpA.makeTranslation(0, -0.058, 0)
+        .multiply(mTmpB.makeScale(1, ribXScale, ribZScale))
+        .multiply(new THREE.Matrix4().makeTranslation(0, 0.058, 0));
+      boneMat.ribs.multiply(mTmpA);
+
+      for (const s of ['L', 'R']) {
+        const F = fr[s];
+
+        // Pelvis wing: scaled around acetabulum (x=0), pubic symphysis locked at Z=0, rotated by mApt
+        const mp = new THREE.Matrix4();
+        segMatrix({ ...F.hipj, sa: 1, sl: 1, L: MREF.trunk }, MREF.trunk, mp, 0);
+        const symKeep = 0.088 * pelvisZScale - hipHalfW;
+        mTmpA.makeTranslation(0, 0, symKeep).multiply(mTmpB.makeScale(pelvisVertScale, 1 + g.tW * 0.06, pelvisZScale));
+        mp.multiply(mTmpA).premultiply(mApt);
+        boneMat.pelvis[s] = mp;
+
+        // Clavicle
+        const mc = new THREE.Matrix4();
+        segMatrix({ ...F.trunk, sa: 1, sl: 1 }, MREF.trunk, mc, 0);
+        mc.multiply(mClavLocal);
+        boneMat.clavicle[s] = mc;
+
+        // Scapula
+        const msc = new THREE.Matrix4();
+        segMatrix({ ...F.trunk, sa: 1, sl: 1 }, MREF.trunk, msc, 0);
+        msc.multiply(mScapLocal);
+        boneMat.scapula[s] = msc;
+
+        // Femur (slight trochanteric flare with pelvis height & width)
+        const mf = new THREE.Matrix4();
+        segMatrix({ ...F.thigh, sl: F.thigh.sl * (1 + g.tH * 0.12 + g.tW * 0.05) }, MREF.thigh, mf, 0);
+        boneMat.femur[s] = mf;
+
+        // Tibia, Humerus, Ulna, Foot
+        boneMat.tibia[s] = segMatrix(F.shank, MREF.shank, new THREE.Matrix4(), 0);
+        boneMat.humerus[s] = segMatrix(F.ua, MREF.ua, new THREE.Matrix4(), 0);
+        boneMat.ulna[s] = segMatrix(F.fa, MREF.fa, new THREE.Matrix4(), 0);
+        boneMat.foot[s] = segMatrix(F.foot, MREF.foot, new THREE.Matrix4(), ah);
+      }
+
+      // 4. Deform real OpenSim spine mesh with exact spineDeltaY
       if (this.spineMesh && this.spineOrig) {
         const posArr = this.spineMesh.geometry.attributes.position.array;
         const orig = this.spineOrig;
-        const lordArch = lerp(-0.006, 0.044, gp.lumbarLordosis / 100);
-        // S1 top shifts slightly backward/forward with tilt & sacrum projection
-        const s1ShiftY = -sacrumBack * 0.35 + Math.sin(tiltRad) * 0.055;
         for (let i = 0; i < orig.length; i += 3) {
-          const ox = orig[i];
-          const oy = orig[i + 1];
-          const oz = orig[i + 2];
-          let dy = 0;
-          if (ox < 0.40) {
-            const u = clamp((ox - 0.142) / (0.39 - 0.142), 0, 1);
-            dy = lordArch * Math.sin(u * Math.PI) + s1ShiftY * (1 - u) * (1 - u);
-          }
-          posArr[i] = ox;
-          posArr[i + 1] = oy + dy;
-          posArr[i + 2] = oz;
+          posArr[i] = orig[i];
+          posArr[i + 1] = orig[i + 1] + spineDeltaY(orig[i]);
+          posArr[i + 2] = orig[i + 2];
         }
         this.spineMesh.geometry.attributes.position.needsUpdate = true;
         this.spineMesh.geometry.computeVertexNormals();
       }
 
-      const scPivot = V(0.525, 0.015, 0.014);
-      const dyStern = (ribXScale - 1) * 0.050;
-      const dyScapBack = (ribXScale - 1) * -0.045;
-
+      // 5. Apply exact bone matrices to every OpenSim 3D skeleton mesh
       for (const m of this.skelMeshes) {
         const { p, s } = m.userData;
         const F = fr[s];
@@ -826,76 +1038,40 @@
           const ty = spSpl ? spSpl.translation2[1][0] : -0.011;
           mTmpB.makeRotationZ(0).setPosition(fm.p0[0] + tx, fm.p0[1] + ty, fm.p0[2]);
           m.matrix.multiply(mTmpA).multiply(mTmpB);
-        } else if (p.name === 'pelvis') {
-          // Pelvis wing: scale vertically above acetabulum & flare laterally keeping symphysis docked at z=0
-          const Fp = { ...F.hipj, sa: 1, sl: 1, L: MREF.trunk };
-          segMatrix(Fp, MREF.trunk, m.matrix, 0);
-          const symKeep = 0.088 * pelvisZScale - hipHalfW;
-          mTmpA.makeTranslation(0, 0, symKeep).multiply(mTmpB.makeScale(pelvisVertScale, 1 + g.tW * 0.06, pelvisZScale));
-          m.matrix.multiply(mTmpA);
-          m.matrix.premultiply(mApt);
-        } else if (p.name === 'sacrum') {
-          const Fs = { ...F.pelvis, sa: 1, sl: 1 + g.tW * 0.14, L: MREF.trunk };
-          segMatrix(Fs, MREF.trunk, m.matrix, 0);
-          // Shift sacrum vertically & posteriorly, then tilt around its top S1
-          mTmpA.makeTranslation(sacrumUp, -sacrumBack, 0);
-          mTmpB.makeTranslation(0.15, -0.05, 0)
-            .multiply(new THREE.Matrix4().makeRotationZ(-sacrumPitch))
-            .multiply(new THREE.Matrix4().makeTranslation(-0.15, 0.05, 0));
-          m.matrix.multiply(mTmpA).multiply(mTmpB);
-          m.matrix.premultiply(mApt);
-        } else if (p.name === 'ribs') {
-          const Fr = { ...F.spine, sa: 1, sl: 1 };
-          segMatrix(Fr, MREF.trunk, m.matrix, 0);
-          // Anchor posterior ribs near spine (y = -0.06), expand width (z) & AP depth (y)
-          mTmpA.makeTranslation(0, -0.058, 0)
-            .multiply(mTmpB.makeScale(1, ribXScale, ribZScale))
-            .multiply(new THREE.Matrix4().makeTranslation(0, 0.058, 0));
-          m.matrix.multiply(mTmpA);
-        } else if (p.name === 'clavicle') {
-          const Fc = { ...F.trunk, sa: 1, sl: 1 };
-          segMatrix(Fc, MREF.trunk, m.matrix, 0);
-          // Pivot at sternoclavicular joint, scale length along z, rotate angle in frontal plane (x-z)
-          mTmpA.makeTranslation(scPivot.x, scPivot.y + dyStern, scPivot.z)
-            .multiply(new THREE.Matrix4().makeRotationY(clavRad))
-            .multiply(mTmpB.makeScale(1, 1, clavScale))
-            .multiply(new THREE.Matrix4().makeTranslation(-scPivot.x, -scPivot.y, -scPivot.z));
-          m.matrix.multiply(mTmpA);
-        } else if (p.name === 'scapula') {
-          const Fsc = { ...F.trunk, sa: 1, sl: 1 };
-          segMatrix(Fsc, MREF.trunk, m.matrix, 0);
-          const extraZ = Math.max(0, shHalfW - (0.186 + dzAcrom));
-          mTmpA.makeTranslation(dxAcrom, dyScapBack, dzAcrom + extraZ);
-          m.matrix.multiply(mTmpA);
-        } else if (p.name === 'femur') {
-          // Drop/flare greater trochanter slightly with pelvisHeight so crest-trochanter gap opens dramatically!
-          const Ff = { ...F.thigh, sl: F.thigh.sl * (1 + g.tH * 0.12 + g.tW * 0.05) };
-          segMatrix(Ff, MREF.thigh, m.matrix, 0);
-        } else {
-          segMatrix(F[p.seg], SKREF[p.seg], m.matrix, p.ankle ? ah : 0);
-        }
+        } else if (p.name === 'pelvis') m.matrix.copy(boneMat.pelvis[s]);
+        else if (p.name === 'sacrum') m.matrix.copy(boneMat.sacrum);
+        else if (p.name === 'spine') m.matrix.copy(boneMat.spine);
+        else if (p.name === 'ribs') m.matrix.copy(boneMat.ribs);
+        else if (p.name === 'clavicle') m.matrix.copy(boneMat.clavicle[s]);
+        else if (p.name === 'scapula') m.matrix.copy(boneMat.scapula[s]);
+        else if (p.name === 'femur') m.matrix.copy(boneMat.femur[s]);
+        else if (p.name === 'humerus') m.matrix.copy(boneMat.humerus[s]);
+        else if (p.seg === 'shank') m.matrix.copy(boneMat.tibia[s]);
+        else if (p.seg === 'fa') m.matrix.copy(boneMat.ulna[s]);
+        else if (p.seg === 'foot') m.matrix.copy(boneMat.foot[s]);
+        else segMatrix(F[p.seg], SKREF[p.seg], m.matrix, p.ankle ? ah : 0);
         m.matrixWorldNeedsUpdate = true;
       }
 
-      // 3. Update real OpenSim 3D Muscles with bone-coupled origins & slider-driven insertions/volumes!
-      this._update3DMuscles(zoneId, pose, fr, {
-        g, sh, qApt, hipY, hipHalfW, shHalfW, shY, shY0, dxAcrom, dzAcrom, dyStern, dyScapBack,
-        ribXScale, ribZScale, pelvisVertScale, pelvisZScale, sacrumUp, sacrumBack, gp, sp,
-      });
+      // 6. Update BONE-LOCKED 3D Muscles (limb/core + seamless sculpted anatomical sheets!)
+      const mCtx = {
+        g, sh, qApt, hipY, hipHalfW, shHalfW, shX, shY, shY0,
+        ribXScale, ribZScale, pelvisVertScale, pelvisZScale, dyStern, gp, sp,
+      };
+      this._update3DMuscles(zoneId, pose, boneMat, spineDeltaY, SKREF, mCtx);
+      const gluteBounds = this._updateSculptedMuscles(zoneId, pose, boneMat, spineDeltaY, mCtx);
 
-      // 4. Update sculpted Fresnel outer body silhouette shell!
+      // 7. Update sculpted Fresnel outer body silhouette shell (synced to exact real 3D bones & glutes!)
       this._updateShell({
-        g, sh, hipY, shY, shY0, headY, hipHalfW, shHalfW, thighL, shankL, ah, uaL, faL,
+        g, sh, hipY, shX, shY, shY0, headY, hipHalfW, shHalfW, thighL, shankL, ah, uaL, faL,
         tiltRad, ribXScale, ribZScale, pelvisVertScale, sacrumUp, sacrumBack, dxAcrom, P, gp, sp,
+        boneMat, gluteBounds,
       });
 
-      // 5. Update 3D attachment landmark pins & callout anchors (for X-ray mode!)
-      this._updatePinsAndCallouts(zoneId, {
-        g, sh, hipY, shY, shY0, hipHalfW, shHalfW, qApt, tiltRad, pelvisVertScale, pelvisZScale,
-        sacrumUp, sacrumBack, ribXScale, ribZScale, dxAcrom, dyStern, P, gp, sp,
-      });
+      // 8. Update 3D attachment landmark pins computed strictly from boneMat!
+      this._updatePinsAndCallouts(zoneId, boneMat, spineDeltaY, { g, sh, hipY, shY0 });
 
-      // 6. Position horizontal datum reference rings cleanly for the active zone
+      // 9. Horizontal datum rings
       const datumHeights = isGlutes
         ? [hipY + 0.18, hipY + 0.11, hipY, hipY - 0.09]
         : [shY0 + 0.03, shY0 - 0.17, hipY + 0.22, hipY + 0.10];
@@ -920,11 +1096,10 @@
         return { O, ax, ant: a, lat, L, sa: L / ref, sl: sl == null ? L / ref : sl, tr };
       };
       const fr = {};
-      fr.trunk = mk(P.hipMid, u.clone(), f.clone(), trunkL, MREF.trunk, true, shHalfW / (MREF.sw / 2));
-      fr.pelvis = mk(P.hipMid, u.clone(), f.clone(), trunkL, MREF.trunk, true, hipHalfW / (MREF.hw / 2));
-      fr.spine = mk(P.hipMid, u.clone(), f.clone(), trunkL, MREF.trunk, true, trunkL / MREF.trunk);
-      const kp = hipHalfW / (MREF.hw / 2);
-      fr.hipj = mk(P['hip' + s], u.clone(), f.clone(), MREF.trunk * kp, MREF.trunk, true, kp);
+      fr.trunk = mk(P.hipMid, u.clone(), f.clone(), trunkL, MREF.trunk, true, 1);
+      fr.pelvis = mk(P.hipMid, u.clone(), f.clone(), trunkL, MREF.trunk, true, 1);
+      fr.spine = mk(P.hipMid, u.clone(), f.clone(), trunkL, MREF.trunk, true, 1);
+      fr.hipj = mk(P['hip' + s], u.clone(), f.clone(), MREF.trunk, MREF.trunk, true, 1);
       const leg = (a, b, ref) => {
         const d = P[b + s].clone().sub(P[a + s]);
         const L = d.length();
@@ -960,224 +1135,699 @@
       return fr;
     }
 
+    /**
+     * Evaluates a muscle control point [seg, t, a, l] through the EXACT SAME 4×4 bone matrix
+     * used to place the corresponding OpenSim 3D bone mesh — guaranteeing zero attachment drift!
+     */
+    _evalBonePoint(m, pt, ptIdx, side, boneMat, spineDeltaY, SKREF) {
+      const [seg, t, a, l] = pt;
+      const kSide = side === 'L' ? 1 : -1;
+      const id = m.id;
+      const xLoc = t * (SKREF[seg] || MREF.trunk);
+
+      if (seg === 'hipj') {
+        // Gluteus maximus medial origins anchor directly onto the sacrum bone; lateral origins onto the ilium wing!
+        const pPelvis = V(xLoc, a, l).applyMatrix4(boneMat.pelvis[side]);
+        if (/^glute_max/.test(id) && ptIdx === 0) {
+          // hipj local l = -0.090 corresponds to midline z = 0 on sacrum
+          const sacW = smoothstep(0.005, -0.045, l);
+          if (sacW > 0.001) {
+            const pSacrum = V(xLoc, a, (0.090 + l) * kSide).applyMatrix4(boneMat.sacrum);
+            return pPelvis.lerp(pSacrum, sacW);
+          }
+        }
+        return pPelvis;
+      }
+
+      if (seg === 'pelvis') {
+        // Medial spinal/sacral points use sacrum; lateral iliac crest points use pelvis wing!
+        const hipjL = l - 0.090;
+        if (Math.abs(l) < 0.045 && a < 0) {
+          return V(xLoc, a, l * kSide).applyMatrix4(boneMat.sacrum);
+        }
+        return V(xLoc, a, hipjL).applyMatrix4(boneMat.pelvis[side]);
+      }
+
+      if (seg === 'trunk') {
+        // Clavicular attachments follow boneMat.clavicle[side] exactly!
+        const onClavicle =
+          (id === 'deltoid_anterior' && ptIdx <= 1) ||
+          (id === 'pec_major_clavicular' && ptIdx <= 1) ||
+          (id === 'trap_clavicular' && ptIdx === 1);
+        if (onClavicle) {
+          return V(xLoc, a, l).applyMatrix4(boneMat.clavicle[side]);
+        }
+        // Scapular / acromial attachments follow boneMat.scapula[side] exactly!
+        return V(xLoc, a, l).applyMatrix4(boneMat.scapula[side]);
+      }
+
+      if (seg === 'spine') {
+        // Midline spinal points (traps, erectors, medial lats) follow deformed spine mesh!
+        const isRibPoint =
+          /^pec_major_(sternal|abdominal)/.test(id) ||
+          /^ext_oblique/.test(id) ||
+          id === 'rectus_abdominis' ||
+          (/^lat_dorsi/.test(id) && l > 0.045);
+        if (isRibPoint) {
+          const pRib = V(xLoc, a, l * kSide).applyMatrix4(boneMat.ribs);
+          if (xLoc < 0.36) {
+            const lumW = 1 - smoothstep(0.18, 0.36, xLoc);
+            pRib.x += spineDeltaY(xLoc) * lumW * 0.7;
+          }
+          return pRib;
+        }
+        return V(xLoc, a + spineDeltaY(xLoc), l * kSide).applyMatrix4(boneMat.spine);
+      }
+
+      if (seg === 'thigh') return V(xLoc, a, l).applyMatrix4(boneMat.femur[side]);
+      if (seg === 'ua') return V(xLoc, a, l).applyMatrix4(boneMat.humerus[side]);
+      if (seg === 'shank') return V(xLoc, a, l).applyMatrix4(boneMat.tibia[side]);
+      if (seg === 'fa') return V(xLoc, a, l).applyMatrix4(boneMat.ulna[side]);
+      if (seg === 'foot') return V(xLoc, a, l).applyMatrix4(boneMat.foot[side]);
+      return V(xLoc, a, l * kSide).applyMatrix4(boneMat.spine);
+    }
+
     _makeCores(s, P, ctx) {
-      // Ellipsoid & bone cores so muscles drape cleanly without sinking into the pelvis/ribcage
       const c = [];
-      const hipC = V(0, ctx.hipY + 0.01, 0);
-      c.push({ e: true, p: hipC, q: ctx.qApt, qi: ctx.qApt.clone().invert(), r: V(0.095, 0.11 * ctx.pelvisVertScale, 0.145 * ctx.pelvisZScale), tag: ['trunk', 'pelvis', 'spine', 'hipj'] });
-      const waistC = V(0.015 + Math.max(0, ctx.g.tL * 0.025), ctx.hipY + 0.16, 0);
+      const hipC = V(0, ctx.hipY + 0.015, 0);
+      c.push({
+        e: true, p: hipC, q: ctx.qApt, qi: ctx.qApt.clone().invert(),
+        r: V(0.092, 0.105 * ctx.pelvisVertScale, 0.138 * ctx.pelvisZScale),
+        tag: ['trunk', 'pelvis', 'spine', 'hipj'],
+      });
       const idQ = new THREE.Quaternion();
-      c.push({ e: true, p: waistC, q: idQ, qi: idQ, r: V(0.088 * (0.75 + 0.25 * ctx.ribXScale), 0.14, 0.115 * (0.65 + 0.35 * ctx.ribZScale)), tag: ['trunk', 'pelvis', 'spine', 'hipj'] });
-      const ribC = V(0.01 + ctx.dyStern * 0.5, ctx.hipY + 0.34, 0);
-      c.push({ e: true, p: ribC, q: idQ, qi: idQ, r: V(0.102 * ctx.ribXScale, 0.17, 0.138 * ctx.ribZScale), tag: ['trunk', 'pelvis', 'spine', 'hipj'] });
+      const waistC = V(0.014 + Math.max(0, ctx.g.tL * 0.025), ctx.hipY + 0.17, 0);
+      c.push({
+        e: true, p: waistC, q: idQ, qi: idQ,
+        r: V(0.086 * (0.72 + 0.28 * ctx.ribXScale), 0.145, 0.114 * (0.62 + 0.38 * ctx.ribZScale)),
+        tag: ['trunk', 'pelvis', 'spine', 'hipj'],
+      });
+      const ribC = V(0.008 + ctx.dyStern * 0.45, ctx.hipY + 0.355, 0);
+      c.push({
+        e: true, p: ribC, q: idQ, qi: idQ,
+        r: V(0.098 * ctx.ribXScale, 0.172, 0.136 * ctx.ribZScale),
+        tag: ['trunk', 'pelvis', 'spine', 'hipj'],
+      });
 
       const cap = (a, b, r0, r1, tag) => c.push({ e: false, a: P[a], b: P[b], r0, r1, tag });
       cap('hip' + s, 'knee' + s, 0.048, 0.032, ['thigh', 'patella']);
       cap('knee' + s, 'ankle' + s, 0.030, 0.020, ['shank', 'foot', 'patella']);
-      cap('sh' + s, 'el' + s, 0.028, 0.022, ['ua']);
+      cap('sh' + s, 'el' + s, 0.030, 0.022, ['ua']);
       cap('el' + s, 'ha' + s, 0.022, 0.015, ['fa']);
-      cap('sh' + s, 'sh' + s, 0.040, 0.040, ['ua', 'trunk']);
+      // Smooth spherical humeral head core matched to real bone head radius
+      cap('sh' + s, 'sh' + s, 0.032, 0.032, ['ua', 'trunk']);
       cap('knee' + s, 'knee' + s, 0.042, 0.042, ['thigh', 'shank', 'patella']);
       return c;
     }
 
-    _update3DMuscles(zoneId, pose, fr, ctx) {
+    _update3DMuscles(zoneId, pose, boneMat, spineDeltaY, SKREF, ctx) {
       const zone = zoneId === 'glutes' ? glutesZone : shouldersZone;
-      const gVol = lerp(0.55, 1.72, ctx.gp.gluteVolume / 100);
-      const gMedVol = lerp(0.70, 1.38, ctx.gp.gluteVolume / 100);
-      const dVol = lerp(0.55, 1.75, ctx.sp.deltVolume / 100);
-      const dBall = ctx.sh.tDA < 0 ? 1 + (-ctx.sh.tDA) * 0.24 : 1;
-      const trVol = lerp(0.62, 1.52, ctx.sp.trapsHeight / 100);
-      const lordArch = lerp(-0.006, 0.044, ctx.gp.lumbarLordosis / 100);
-      const hipPivot = V(0, ctx.hipY, 0);
 
       for (const s of ['L', 'R']) {
-        const kSide = s === 'L' ? 1 : -1;
-        const F = fr[s];
         const cores = this._makeCores(s, pose.P, ctx);
 
         FORMS_MDEF.forEach((m, idx) => {
           const mesh = this.muscMeshes[s][idx];
-          const sgSet = new Set(m.path.map((pt) => pt[0]));
-          if (sgSet.has('ua') || sgSet.has('fa') || sgSet.has('thigh')) sgSet.add('trunk');
-          const mCores = cores.filter((c) => c.tag.some((t) => sgSet.has(t)));
+          const vis = FVIS[m.id];
+          const basePath = (vis && vis.cleanPath) ? vis.cleanPath : m.path;
+          const sgSet = new Set(basePath.map((pt) => pt[0]));
+          if (sgSet.has('thigh')) sgSet.add('trunk');
+          // Keep upper-arm muscles (biceps/triceps/brachialis) colliding ONLY with arm/shoulder cores, never ribcage!
+          const isArmM = /^(biceps_|triceps_|brachialis|brachioradialis)/.test(m.id);
+          const mCores = isArmM
+            ? cores.filter((c) => !c.e && c.tag.some((t) => t === 'ua' || t === 'fa'))
+            : cores.filter((c) => c.tag.some((t) => sgSet.has(t)));
 
-          // Clone base path points and apply exact anatomical morphing
-          const isGluteMax = /^glute_max/.test(m.id);
-          const isGluteMed = /^glute_(med|min)/.test(m.id);
-          const isDelt = /^deltoid_/.test(m.id);
-          const isTrap = /^trap_/.test(m.id);
-          const isRibMusc = /^(pec_major|lat_dorsi|rectus_abdominis|ext_oblique|es_)/.test(m.id);
+          // Evaluate EVERY control point through the EXACT bone 4×4 matrix!
+          const pts = basePath.map((pt, pi) => this._evalBonePoint(m, pt, pi, s, boneMat, spineDeltaY, SKREF));
 
-          let modM = m;
-          // Modify femoral insertion for gluteAttachment, or humeral insertion for deltAttachment
-          if (isGluteMax || isDelt || isTrap) {
-            const newPath = m.path.map((pt, pi) => {
-              const copy = pt.slice();
-              if (isGluteMax && copy[0] === 'thigh') {
-                copy[1] = clamp(copy[1] + ctx.g.tA * 0.13, 0.04, 0.42);
-              }
-              if (isDelt && copy[0] === 'ua') {
-                if (pi === m.path.length - 1) {
-                  copy[1] = clamp(0.41 + ctx.sh.tDA * 0.16, 0.23, 0.58);
-                } else if (copy[1] > 0.05) {
-                  copy[1] = clamp(copy[1] + ctx.sh.tDA * 0.08, 0.06, 0.42);
-                }
-              }
-              if (isTrap && (m.id === 'trap_upper' || m.id === 'trap_clavicular') && pi === 0) {
-                // Keep cervical origin cleanly on the posterior neck (below skull base, never protruding under chin!)
-                copy[1] = clamp(copy[1] + ctx.sh.tTR * 0.045, 0.98, 1.15);
-                copy[2] = Math.min(copy[2], -0.032);
-              }
-              return copy;
-            });
-            modM = { ...m, path: newPath };
-          }
+          const baseW = (vis && vis.w) || m.w;
+          const baseTh = (vis && vis.th) || m.th;
+          const baseBelly = (vis && vis.belly) || m.belly;
+          const baseApo = vis && vis.apo !== undefined ? vis.apo : (m.apo || 0);
 
-          // Compute 3D world path
-          const pts = mPath(F, modM);
+          const styledM = {
+            ...m,
+            w: Array.isArray(baseW) ? baseW.slice() : baseW,
+            th: baseTh,
+            belly: baseBelly,
+            apo: baseApo,
+          };
 
-          // Apply 3D skeletal morph offsets to path vertices
-          for (let j = 0; j < pts.length; j++) {
-            const pt = pts[j];
-            const seg = pts.sg ? pts.sg[j] : modM.path[Math.min(j, modM.path.length - 1)][0];
-
-            // Pelvic tilt + pelvis height + sacrum projection on pelvis/hipj points
-            if (seg === 'pelvis' || seg === 'hipj') {
-              const relY = pt.y - ctx.hipY;
-              if (relY > 0) pt.y = ctx.hipY + relY * ctx.pelvisVertScale;
-              if (isGluteMax) {
-                pt.x -= ctx.sacrumBack * 1.15;
-                pt.y += ctx.sacrumUp * 0.9;
-                // Push belly outward cleanly with gluteVolume so real 3D silhouette swells
-                if (j > 0 && j < pts.length - 1) {
-                  pt.x -= (gVol - 1) * 0.032;
-                  pt.z += kSide * (gVol - 1) * 0.014;
-                }
-              }
-              pt.sub(hipPivot).applyQuaternion(ctx.qApt).add(hipPivot);
-            }
-
-            // Lumbar curve & ribcage width on trunk/spine muscles
-            if (isRibMusc && (seg === 'spine' || seg === 'trunk')) {
-              const u = clamp((pt.y - (ctx.hipY + 0.08)) / 0.24, 0, 1);
-              if (pt.y < ctx.hipY + 0.34) {
-                pt.x += lordArch * Math.sin(u * Math.PI) * 0.75;
-              }
-              const isAbs = m.id === 'rectus_abdominis';
-              pt.z *= isAbs ? (0.72 + 0.28 * ctx.ribZScale) : (0.28 + 0.72 * ctx.ribZScale);
-              if (pt.x > 0) pt.x *= 0.25 + 0.75 * ctx.ribXScale;
-              else pt.x *= 0.45 + 0.55 * ctx.ribXScale;
-            }
-
-            // Deltoid & trapezius origin follow clavicle angle/length & traps height
-            if ((isDelt || isTrap) && seg === 'trunk') {
-              pt.y += ctx.dxAcrom;
-            }
-            if (isTrap && (m.id === 'trap_upper' || m.id === 'trap_clavicular')) {
-              if (j > 0 && j < pts.length - 1) {
-                pt.y += ctx.sh.tTR * 0.036;
-              }
-              pt.x = Math.min(pt.x, -0.012);
-            }
-            if (isDelt && j > 0 && j < pts.length - 1) {
-              pt.z += kSide * (dVol - 1) * 0.016 * dBall;
-            }
-          }
-
-          // Muscle thickness & width scaling (strictly driven by volume sliders!)
-          let wMul = 1;
-          let thMul = 1;
-          if (isGluteMax) {
-            wMul = lerp(0.82, 1.24, ctx.gp.gluteVolume / 100);
-            thMul = gVol;
-          } else if (isGluteMed) {
-            wMul = lerp(0.86, 1.18, ctx.gp.gluteVolume / 100);
-            thMul = gMedVol;
-          } else if (isDelt) {
-            wMul = lerp(0.80, 1.30, ctx.sp.deltVolume / 100) * dBall;
-            thMul = dVol * dBall;
-          } else if (isTrap) {
-            wMul = lerp(0.85, 1.25, ctx.sp.trapsHeight / 100);
-            thMul = trVol;
-          }
-
-          const scaledM = (wMul !== 1 || thMul !== 1)
-            ? {
-                ...modM,
-                w: Array.isArray(modM.w) ? modM.w.map((v) => v * wMul) : modM.w * wMul,
-                th: modM.th * thMul,
-              }
-            : modM;
-
-          const L = this._pathLen(pts);
-          const rest = { L, tp: scaledM.belly[0] * L, td: (1 - scaledM.belly[1]) * L };
           const isPrimary = zone.highlightMuscles.primary.test(m.id);
           const isSecondary = zone.highlightMuscles.secondary.test(m.id);
-          const act = isPrimary ? 0.62 : isSecondary ? 0.26 : 0.05;
+          const act = isPrimary ? 0.92 : isSecondary ? 0.42 : 0.04;
 
-          this._drawMuscleCustom(mesh, pts, { m: scaledM, act, stretch: 1 }, rest, mCores, F.shank);
+          this._drawMuscleOrganic(mesh, pts, styledM, act, mCores);
         });
       }
     }
 
-    _pathLen(pts) {
-      let L = 0;
-      for (let i = 1; i < pts.length; i++) L += pts[i].distanceTo(pts[i - 1]);
-      return L || 1e-4;
+    /**
+     * Fills a closed manifold SculptedSheet mesh from a smooth 2D centerline surface C[ui][vj].
+     * Guarantees:
+     *  - v=0 and v=1 stay 100% locked onto exact bone origins/insertions
+     *  - Seamless rounded organic margins along u=0 and u=1 (zero flat paper edges)
+     *  - Consistent outward-facing normals on both Left and Right mirrored sides
+     */
+    _fillSculptSheet(mesh, spec, side, grid, thickFn, tendFn, actVal, outGuideFn, cores) {
+      const nu = spec.nu;
+      const nv = spec.nv;
+      const nRing = nu * 2;
+
+      // Optional gentle core push for interior stations ONLY (never moves bony origins/insertions!)
+      if (cores && cores.length) {
+        const hit = { d: 0, s: V(0, 0, 0), n: V(0, 0, 0), f: V(0, 0, 0), k: null };
+        for (let ui = 0; ui <= nu; ui++) {
+          for (let j = 1; j < nv; j++) {
+            const v = j / nv;
+            const w = smoothstep(0.0, 0.16, v) * smoothstep(1.0, 0.84, v);
+            HOST.coreHit(grid[ui][j], cores, hit);
+            if (hit.d < 0.003) {
+              const target = hit.s.clone().addScaledVector(hit.n, 0.003);
+              grid[ui][j].lerp(target, w);
+            }
+          }
+        }
+      }
+
+      // 1 light Laplacian smoothing pass over interior surface nodes for silky clay-like continuity
+      const tmp = Array.from({ length: nu + 1 }, (_, ui) =>
+        Array.from({ length: nv + 1 }, (__, j) => grid[ui][j].clone()),
+      );
+      for (let ui = 1; ui < nu; ui++) {
+        for (let j = 1; j < nv; j++) {
+          tmp[ui][j]
+            .copy(grid[ui][j]).multiplyScalar(0.56)
+            .addScaledVector(grid[ui - 1][j], 0.11)
+            .addScaledVector(grid[ui + 1][j], 0.11)
+            .addScaledVector(grid[ui][j - 1], 0.11)
+            .addScaledVector(grid[ui][j + 1], 0.11);
+        }
+      }
+      for (let ui = 1; ui < nu; ui++) {
+        for (let j = 1; j < nv; j++) grid[ui][j].copy(tmp[ui][j]);
+      }
+
+      // Check sheet orientation once at center against outward guide so outer face ALWAYS faces outward!
+      const cU = Math.floor(nu / 2);
+      const cV = Math.floor(nv / 2);
+      const tuC = grid[Math.min(nu, cU + 1)][cV].clone().sub(grid[Math.max(0, cU - 1)][cV]);
+      const tvC = grid[cU][Math.min(nv, cV + 1)].clone().sub(grid[cU][Math.max(0, cV - 1)]);
+      const nCheck = side === 'L' ? tuC.clone().cross(tvC) : tvC.clone().cross(tuC);
+      const revU = nCheck.dot(outGuideFn(grid[cU][cV])) < 0;
+      if (revU) {
+        grid.reverse();
+      }
+
+      // Compute smooth outward normals at every grid point (u, v)
+      const normals = Array.from({ length: nu + 1 }, () => new Array(nv + 1));
+      const tu = V(0, 0, 0);
+      const tv = V(0, 0, 0);
+      for (let ui = 0; ui <= nu; ui++) {
+        const u0 = Math.max(0, ui - 1);
+        const u1 = Math.min(nu, ui + 1);
+        for (let j = 0; j <= nv; j++) {
+          const v0 = Math.max(0, j - 1);
+          const v1 = Math.min(nv, j + 1);
+          tu.copy(grid[u1][j]).sub(grid[u0][j]);
+          tv.copy(grid[ui][v1]).sub(grid[ui][v0]);
+          const n = side === 'L' ? tu.clone().cross(tv) : tv.clone().cross(tu);
+          if (n.lengthSq() < 1e-10) n.copy(outGuideFn(grid[ui][j]));
+          n.normalize();
+          normals[ui][j] = n;
+        }
+      }
+
+      // Write closed manifold vertices (rounded cross-section around u perimeter)
+      const g = mesh.geometry;
+      const pos = g.attributes.position.array;
+      const actArr = g.attributes.act.array;
+      const tendArr = g.attributes.tend.array;
+      const p = V(0, 0, 0);
+      const n = V(0, 0, 0);
+
+      for (let j = 0; j <= nv; j++) {
+        const v = j / nv;
+        for (let i = 0; i <= nRing; i++) {
+          const theta = (i / nRing) * Math.PI * 2;
+          const uFrac = 0.5 - 0.5 * Math.cos(theta);
+          const uPos = uFrac * nu;
+          const uA = Math.min(nu, Math.floor(uPos));
+          const uB = Math.min(nu, uA + 1);
+          const uf = uPos - uA;
+          p.copy(grid[uA][j]).lerp(grid[uB][j], uf);
+          n.copy(normals[uA][j]).lerp(normals[uB][j], uf).normalize();
+
+          const origU = revU ? 1 - uFrac : uFrac;
+          const th = thickFn(origU, v);
+          const sTh = Math.sin(theta);
+          // Smooth rounded bevel at u=0 and u=1 margins, thick fleshy belly on outer side, snug tuck inside
+          const off = sTh >= 0
+            ? th * Math.pow(sTh, 0.58)
+            : -th * 0.24 * Math.pow(-sTh, 0.58);
+
+          const idx = j * (nRing + 1) + i;
+          pos[idx * 3] = p.x + n.x * off;
+          pos[idx * 3 + 1] = p.y + n.y * off;
+          pos[idx * 3 + 2] = p.z + n.z * off;
+          actArr[idx] = actVal;
+          tendArr[idx] = tendFn(origU, v);
+        }
+      }
+
+      g.attributes.position.needsUpdate = true;
+      g.attributes.act.needsUpdate = true;
+      g.attributes.tend.needsUpdate = true;
+      g.computeVertexNormals();
     }
 
-    _drawMuscleCustom(mesh, pts, st, rest, cores, shank) {
-      // Uses exact ribbon geometry logic matching index.html's drawMuscle, tuned for MNR=12, MNL=22
-      const m = st.m;
+    /**
+     * Generates all 6 flagship sculpted 3D anatomical muscles directly from boneMat.*:
+     * glute_max, glute_med, deltoid, trapezius, pec_major, lat_dorsi.
+     * Every origin & insertion row sits strictly on the real 3D OpenSim bone surface!
+     */
+    _updateSculptedMuscles(zoneId, pose, boneMat, spineDeltaY, ctx) {
+      const { g, sh, hipY, hipHalfW, gp, sp } = ctx;
+      const gVol = lerp(0.56, 1.56, gp.gluteVolume / 100);
+      const dVol = lerp(0.58, 1.54, sp.deltVolume / 100);
+      const dBall = sh.tDA < 0 ? 1 + (-sh.tDA) * 0.24 : 1;
+      const trVol = lerp(0.62, 1.48, sp.trapsHeight / 100);
+
+      let gluteMinX = 0;
+      let glutePeakY = hipY;
+      let gluteTopY = hipY + 0.12;
+      let gluteBotY = hipY - 0.10;
+
+      const sampleCurve = (pts, nv) => new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5).getPoints(nv);
+
+      for (const s of ['L', 'R']) {
+        const kSide = s === 'L' ? 1 : -1;
+        const mPel = boneMat.pelvis[s];
+        const mSac = boneMat.sacrum;
+        const mFem = boneMat.femur[s];
+        const mClav = boneMat.clavicle[s];
+        const mScap = boneMat.scapula[s];
+        const mHum = boneMat.humerus[s];
+        const mRibs = boneMat.ribs;
+        const mSp = boneMat.spine;
+        const cores = this._makeCores(s, pose.P, ctx);
+        const hipCores = cores.filter((c) => c.tag.some((t) => t === 'pelvis' || t === 'hipj' || t === 'thigh'));
+        const shCores = cores.filter((c) => c.tag.some((t) => t === 'ua' || t === 'trunk'));
+        const ribCores = cores.filter((c) => c.tag.some((t) => t === 'spine' || t === 'trunk'));
+
+        const actOf = (spec) =>
+          spec.primaryZone === zoneId ? 0.92 : spec.secondaryZone === zoneId ? 0.42 : 0.04;
+
+        // ---- 1. UNIFIED SCULPTED GLUTEUS MAXIMUS ----
+        {
+          const spec = SCULPT_SPECS[0];
+          const insShift = g.tA * 0.055; // high vs low femoral insertion in meters
+          const gluteDomeBack = lerp(0.024, 0.070, gp.gluteVolume / 100);
+          const gluteDomeLat = lerp(0.010, 0.030, gp.gluteVolume / 100);
+          const grid = [];
+
+          for (let ui = 0; ui <= spec.nu; ui++) {
+            const u = ui / spec.nu; // 0 = upper iliac crest -> 0.5 = mid sacrum -> 1 = lower sacrotuberous/fold
+
+            // Origin welded continuously across posterior iliac crest (boneMat.pelvis) -> dorsal sacrum & sacrotuberous line (boneMat.sacrum)
+            const tPel = clamp(u / 0.34, 0, 1);
+            const pOrigPel = V(
+              lerp(0.162, 0.130, tPel),
+              lerp(-0.044, -0.078, tPel),
+              lerp(0.020, -0.036, tPel),
+            ).applyMatrix4(mPel);
+            const tSac = clamp((u - 0.22) / 0.78, 0, 1);
+            const pOrigSac = V(
+              lerp(0.144, 0.016, tSac),
+              lerp(-0.092, -0.110, tSac),
+              lerp(0.036, 0.010, tSac) * kSide,
+            ).applyMatrix4(mSac);
+            const sacBlend = smoothstep(0.18, 0.36, u);
+            const p0 = pOrigPel.clone().lerp(pOrigSac, sacBlend);
+
+            // Insertion welded strictly along IT band over trochanter -> gluteal tuberosity on boneMat.femur
+            const insX = clamp(lerp(0.022, 0.172, Math.pow(u, 0.90)) + insShift * (0.45 + 0.55 * u), 0.014, 0.250);
+            const insY = lerp(-0.010, -0.024, u);
+            const insZ = lerp(0.058, 0.034, u);
+            const p1 = V(insX, insY, insZ).applyMatrix4(mFem);
+
+            // Sculpted organic buttock dome: full lower-medial cushion closing the gluteal fold cleanly over ischium!
+            const uBell = Math.sin(Math.pow(u, 0.82) * Math.PI);
+            const lowerFill = smoothstep(0.50, 0.95, u);
+            const shelfLift = (1 - u) * Math.max(0, g.tSP * 0.012 + g.tL * 0.010);
+            const m1 = p0.clone().lerp(p1, 0.34);
+            m1.x -= gluteDomeBack * (0.58 + 0.54 * uBell + 0.12 * lowerFill) + shelfLift;
+            m1.y += (0.012 * (1 - u) - 0.026 * lowerFill) * gVol;
+            m1.z += kSide * (0.014 + gluteDomeLat * 0.65 * uBell - 0.016 * lowerFill);
+
+            const m2 = p0.clone().lerp(p1, 0.68);
+            m2.x -= gluteDomeBack * (0.46 + 0.50 * uBell);
+            m2.y -= (0.008 * u + 0.014 * lowerFill) * gVol;
+            m2.z += kSide * (0.018 + gluteDomeLat * (0.58 + 0.44 * uBell));
+
+            const curvePts = sampleCurve([p0, m1, m2, p1], spec.nv);
+            grid.push(curvePts);
+
+            if (s === 'L') {
+              for (const q of curvePts) {
+                if (q.x < gluteMinX) {
+                  gluteMinX = q.x;
+                  glutePeakY = q.y;
+                }
+                if (q.y > gluteTopY) gluteTopY = q.y;
+                if (q.y < gluteBotY) gluteBotY = q.y;
+              }
+            }
+          }
+
+          const baseTh = lerp(0.020, 0.046, gp.gluteVolume / 100);
+          this._fillSculptSheet(
+            this.sculptMeshes[s].glute_max,
+            spec,
+            s,
+            grid,
+            (u, v) => {
+              const vProf = Math.pow(Math.sin(Math.PI * clamp(v, 0, 1)), 0.76) * (1.14 - 0.28 * v);
+              const uProf = 0.44 + 0.56 * Math.sin(Math.PI * u);
+              return baseTh * vProf * uProf;
+            },
+            (u, v) => Math.max(1 - smoothstep(0.0, 0.10, v), smoothstep(0.84, 1.0, v)) * 0.72,
+            actOf(spec),
+            () => V(-0.82, 0.06, 0.56 * kSide).normalize(),
+            hipCores,
+          );
+          if (s === 'L') gluteMinX -= baseTh * 0.92;
+        }
+
+        // ---- 2. UNIFIED SCULPTED GLUTEUS MEDIUS ----
+        {
+          const spec = SCULPT_SPECS[1];
+          const grid = [];
+          const gmVol = lerp(0.78, 1.34, gp.gluteVolume / 100);
+
+          for (let ui = 0; ui <= spec.nu; ui++) {
+            const u = ui / spec.nu; // 0 = anterior iliac crest -> 0.5 = lateral crest -> 1 = posterior ilium
+            const ox = u < 0.5 ? lerp(0.136, 0.173, u * 2) : lerp(0.173, 0.154, (u - 0.5) * 2);
+            const oy = lerp(0.040, -0.056, u);
+            const oz = u < 0.5 ? lerp(0.044, 0.052, u * 2) : lerp(0.052, 0.010, (u - 0.5) * 2);
+            const p0 = V(ox, oy, oz).applyMatrix4(mPel);
+
+            const p1 = V(
+              lerp(0.016, 0.012, u),
+              lerp(0.008, -0.022, u),
+              lerp(0.054, 0.052, u) + 0.006 * Math.sin(Math.PI * u),
+            ).applyMatrix4(mFem);
+
+            const mid = p0.clone().lerp(p1, 0.48);
+            const uRound = Math.sin(Math.PI * u);
+            mid.z += kSide * (0.014 + 0.014 * gmVol * uRound);
+            mid.x += lerp(0.008, -0.018, u);
+
+            grid.push(sampleCurve([p0, mid, p1], spec.nv));
+          }
+
+          const baseTh = 0.022 * gmVol;
+          this._fillSculptSheet(
+            this.sculptMeshes[s].glute_med,
+            spec,
+            s,
+            grid,
+            (u, v) => baseTh * Math.pow(Math.sin(Math.PI * v), 0.78) * (0.48 + 0.52 * Math.sin(Math.PI * u)),
+            (u, v) => Math.max(1 - smoothstep(0.0, 0.09, v), smoothstep(0.82, 1.0, v)) * 0.70,
+            actOf(spec),
+            () => V(-0.18, 0.25, 0.95 * kSide).normalize(),
+            hipCores,
+          );
+        }
+
+        // ---- 3. UNIFIED SCULPTED 3-HEAD DELTOID CAP ----
+        {
+          const spec = SCULPT_SPECS[2];
+          const grid = [];
+          const shP = pose.P['sh' + s];
+          const insX = clamp(0.132 + sh.tDA * 0.052, 0.076, 0.192);
+          const capRadius = 0.034 + lerp(0.006, 0.022, sp.deltVolume / 100) * dBall;
+
+          for (let ui = 0; ui <= spec.nu; ui++) {
+            const u = ui / spec.nu; // 0 = anterior clavicle -> 0.48 = lateral acromion -> 1 = posterior scapular spine
+            let p0;
+            if (u <= 0.36) {
+              const t = u / 0.36;
+              p0 = V(lerp(0.534, 0.548, t), lerp(0.014, 0.002, t), lerp(0.088, 0.150, t)).applyMatrix4(mClav);
+            } else if (u <= 0.62) {
+              const t = (u - 0.36) / 0.26;
+              const pCl = V(0.548, 0.002, 0.150).applyMatrix4(mClav);
+              const pAc = V(lerp(0.548, 0.538, t), lerp(0.002, -0.036, t), lerp(0.164, 0.178, t)).applyMatrix4(mScap);
+              p0 = pCl.clone().lerp(pAc, smoothstep(0, 0.35, t));
+            } else {
+              const t = (u - 0.62) / 0.38;
+              p0 = V(lerp(0.538, 0.506, t), lerp(-0.036, -0.082, t), lerp(0.176, 0.104, t)).applyMatrix4(mScap);
+            }
+
+            // V-tip insertion locked tightly onto lateral humerus deltoid tuberosity!
+            const p1 = V(
+              insX + 0.012 * Math.sin(Math.PI * u),
+              lerp(0.008, -0.008, u),
+              0.012,
+            ).applyMatrix4(mHum);
+
+            // Smooth spherical wrap around humeral head center shP (flush with acromion, never floating!)
+            const az = lerp(0.96, -1.04, u);
+            const dirOut = V(Math.sin(az), -0.08, Math.cos(az) * kSide).normalize();
+            const m1 = shP.clone().addScaledVector(dirOut, capRadius);
+            m1.y = Math.min(m1.y, p0.y - 0.005);
+
+            const m2 = p0.clone().lerp(p1, 0.62);
+            const rMid = capRadius * (0.64 + (sh.tDA < 0 ? (-sh.tDA) * 0.10 : 0));
+            const dirMid = V(Math.sin(az) * 0.85, 0, Math.cos(az) * kSide).normalize();
+            const armCenter = V(insX * 0.56, 0, 0).applyMatrix4(mHum);
+            m2.copy(armCenter).addScaledVector(dirMid, rMid);
+
+            grid.push(sampleCurve([p0, m1, m2, p1], spec.nv));
+          }
+
+          const baseTh = lerp(0.013, 0.026, sp.deltVolume / 100) * dBall;
+          this._fillSculptSheet(
+            this.sculptMeshes[s].deltoid,
+            spec,
+            s,
+            grid,
+            (u, v) => {
+              const vPeak = Math.pow(Math.sin(Math.PI * Math.pow(v, 0.76)), 0.88);
+              const hAnt = Math.exp(-Math.pow((u - 0.20) / 0.16, 2));
+              const hLat = Math.exp(-Math.pow((u - 0.50) / 0.18, 2));
+              const hPost = Math.exp(-Math.pow((u - 0.80) / 0.16, 2));
+              const headMod = 0.88 + 0.12 * Math.max(hAnt * 0.95, hLat * 1.14, hPost * 0.92);
+              const uEdge = 0.44 + 0.56 * Math.sin(Math.PI * u);
+              return baseTh * vPeak * headMod * uEdge;
+            },
+            (u, v) => Math.max(1 - smoothstep(0.0, 0.09, v), smoothstep(0.80, 1.0, v)) * 0.72,
+            actOf(spec),
+            () => V(0.0, 0.08, 1.0 * kSide).normalize(),
+            shCores,
+          );
+        }
+
+        // ---- 4. UNIFIED SCULPTED TRAPEZIUS HOOD ----
+        {
+          const spec = SCULPT_SPECS[3];
+          const grid = [];
+          const topX = clamp(0.618 + sh.tTR * 0.024, 0.584, 0.646);
+          const botX = 0.305;
+
+          for (let ui = 0; ui <= spec.nu; ui++) {
+            const u = ui / spec.nu;
+            const sx = lerp(topX, botX, Math.pow(u, 0.95));
+            const sy = lerp(-0.056, -0.098, Math.sin(clamp(u * 1.35, 0, 1) * Math.PI * 0.5)) + spineDeltaY(sx);
+            const p0 = V(sx, sy, 0.006 * kSide).applyMatrix4(mSp);
+
+            let p1;
+            if (u <= 0.30) {
+              const t = u / 0.30;
+              p1 = V(lerp(0.538, 0.549, t), lerp(0.002, -0.008, t), lerp(0.096, 0.152, t)).applyMatrix4(mClav);
+            } else if (u <= 0.60) {
+              const t = (u - 0.30) / 0.30;
+              const pCl = V(0.549, -0.008, 0.152).applyMatrix4(mClav);
+              const pSc = V(lerp(0.546, 0.526, t), lerp(-0.016, -0.064, t), lerp(0.168, 0.146, t)).applyMatrix4(mScap);
+              p1 = pCl.clone().lerp(pSc, smoothstep(0, 0.35, t));
+            } else {
+              const t = (u - 0.60) / 0.40;
+              p1 = V(lerp(0.526, 0.504, t), lerp(-0.064, -0.088, t), lerp(0.146, 0.096, t)).applyMatrix4(mScap);
+            }
+
+            const m1 = p0.clone().lerp(p1, 0.46);
+            if (u < 0.42) {
+              const upW = 1 - u / 0.42;
+              m1.y += (0.004 + sh.tTR * 0.010) * upW;
+              m1.x -= 0.015 * (1 - upW * 0.35);
+              m1.z += kSide * 0.010 * upW;
+            } else {
+              m1.x -= 0.024 * Math.sin(clamp((u - 0.32) / 0.68, 0, 1) * Math.PI);
+            }
+
+            grid.push(sampleCurve([p0, m1, p1], spec.nv));
+          }
+
+          const baseTh = 0.015 * trVol;
+          this._fillSculptSheet(
+            this.sculptMeshes[s].trapezius,
+            spec,
+            s,
+            grid,
+            (u, v) => {
+              const upperExtra = u < 0.35 ? 1.18 : 0.88;
+              const vProf = Math.pow(Math.sin(Math.PI * v), 0.72);
+              const uProf = 0.48 + 0.52 * Math.sin(Math.PI * u);
+              return baseTh * upperExtra * vProf * uProf;
+            },
+            (u, v) => Math.max(1 - smoothstep(0.0, 0.14, v), smoothstep(0.84, 1.0, v)) * 0.72,
+            actOf(spec),
+            () => V(-0.88, 0.35, 0.32 * kSide).normalize(),
+            ribCores,
+          );
+        }
+
+        // ---- 5. UNIFIED SCULPTED PECTORALIS MAJOR FAN ----
+        {
+          const spec = SCULPT_SPECS[4];
+          const grid = [];
+
+          for (let ui = 0; ui <= spec.nu; ui++) {
+            const u = ui / spec.nu;
+            let p0;
+            if (u <= 0.28) {
+              const t = u / 0.28;
+              p0 = V(lerp(0.536, 0.522, t), lerp(0.014, 0.020, t), lerp(0.104, 0.020, t)).applyMatrix4(mClav);
+            } else if (u <= 0.85) {
+              const t = (u - 0.28) / 0.57;
+              p0 = V(lerp(0.502, 0.382, t), lerp(0.044, 0.072, t), lerp(0.012, 0.018, t) * kSide).applyMatrix4(mRibs);
+            } else {
+              const t = (u - 0.85) / 0.15;
+              p0 = V(lerp(0.382, 0.362, t), lerp(0.072, 0.066, t), lerp(0.018, 0.068, t) * kSide).applyMatrix4(mRibs);
+            }
+
+            const p1 = V(lerp(0.078, 0.056, u), 0.015, 0.008).applyMatrix4(mHum);
+
+            const chestX = lerp(0.505, 0.376, u);
+            const m1 = V(chestX, lerp(0.054, 0.084, Math.sin(u * Math.PI * 0.85)), lerp(0.095, 0.085, u) * kSide).applyMatrix4(mRibs);
+            m1.lerp(p0.clone().lerp(p1, 0.45), 0.42);
+            const m2 = p0.clone().lerp(p1, 0.74);
+            m2.x += 0.016 * Math.sin(Math.PI * u);
+
+            grid.push(sampleCurve([p0, m1, m2, p1], spec.nv));
+          }
+
+          const baseTh = 0.018;
+          this._fillSculptSheet(
+            this.sculptMeshes[s].pec_major,
+            spec,
+            s,
+            grid,
+            (u, v) => baseTh * Math.pow(Math.sin(Math.PI * v), 0.76) * (0.45 + 0.55 * Math.sin(Math.PI * u)),
+            (u, v) => Math.max(1 - smoothstep(0.0, 0.08, v), smoothstep(0.84, 1.0, v)) * 0.75,
+            actOf(spec),
+            () => V(0.95, 0.05, 0.30 * kSide).normalize(),
+            ribCores,
+          );
+        }
+
+        // ---- 6. UNIFIED SCULPTED LATISSIMUS DORSI WING ----
+        {
+          const spec = SCULPT_SPECS[5];
+          const grid = [];
+
+          for (let ui = 0; ui <= spec.nu; ui++) {
+            const u = ui / spec.nu;
+            const tSp = clamp(u / 0.78, 0, 1);
+            const sx = lerp(0.415, 0.160, tSp);
+            const sy = lerp(-0.102, -0.082, tSp) + spineDeltaY(sx);
+            const pSp = V(sx, sy, lerp(0.008, 0.018, tSp) * kSide).applyMatrix4(mSp);
+
+            const tPel = clamp((u - 0.72) / 0.28, 0, 1);
+            const pPel = V(lerp(0.160, 0.150, tPel), lerp(-0.072, -0.024, tPel), lerp(-0.018, 0.038, tPel)).applyMatrix4(mPel);
+            const p0 = pSp.clone().lerp(pPel, smoothstep(0.70, 0.86, u));
+
+            const p1 = V(lerp(0.062, 0.084, u), 0.002, -0.008).applyMatrix4(mHum);
+
+            // Cleanly drapes over posterior ribs without any rib bone poking through!
+            const rx1 = lerp(0.425, 0.265, u);
+            const m1 = V(rx1, lerp(-0.114, -0.090, u), lerp(0.088, 0.120, u) * kSide).applyMatrix4(mRibs);
+            const rx2 = lerp(0.445, 0.395, u);
+            const m2 = V(rx2, lerp(-0.082, -0.044, u), lerp(0.136, 0.140, u) * kSide).applyMatrix4(mRibs);
+            m2.lerp(p1, 0.24);
+
+            grid.push(sampleCurve([p0, m1, m2, p1], spec.nv));
+          }
+
+          const baseTh = 0.015;
+          this._fillSculptSheet(
+            this.sculptMeshes[s].lat_dorsi,
+            spec,
+            s,
+            grid,
+            (u, v) => baseTh * Math.pow(Math.sin(Math.PI * v), 0.78) * (0.48 + 0.52 * Math.sin(Math.PI * u)),
+            (u, v) => {
+              const tlFascia = smoothstep(0.32, 0.78, u) * (1 - smoothstep(0.06, 0.32, v));
+              const endT = Math.max(1 - smoothstep(0.0, 0.09, v), smoothstep(0.84, 1.0, v));
+              return clamp(Math.max(tlFascia * 0.82, endT * 0.72), 0, 0.85);
+            },
+            actOf(spec),
+            () => V(-0.74, -0.05, 0.67 * kSide).normalize(),
+            ribCores,
+          );
+        }
+      }
+
+      return { minX: gluteMinX, peakY: glutePeakY, topY: gluteTopY, botY: gluteBotY };
+    }
+
+    /**
+     * Silky-smooth organic 3D muscle mesh generator:
+     * - Centripetal Catmull-Rom spline (zero angular kinks)
+     * - Smooth fusiform/teardrop taper at both origin & insertion (zero chopped-off ribbon ends)
+     * - Per-vertex core surface wrapping (wide muscles hug pelvis, ribcage, and humeral head organically)
+     */
+    _drawMuscleOrganic(mesh, pts, m, actVal, cores) {
       const g = mesh.geometry;
       const pos = g.attributes.position.array;
       const nor = g.attributes.normal.array;
       const actArr = g.attributes.act.array;
       const tendArr = g.attributes.tend.array;
 
-      // Chaikin smooth + resample
-      let a = pts.map((p) => p.clone());
-      for (let it = 0; it < 2 && a.length > 2; it++) {
-        const b = [a[0]];
-        for (let i = 0; i + 1 < a.length; i++) {
-          const p = a[i];
-          const q = a[i + 1];
-          if (i > 0) b.push(p.clone().lerp(q, 0.25));
-          if (i < a.length - 2) b.push(p.clone().lerp(q, 0.75));
-        }
-        b.push(a[a.length - 1]);
-        a = b;
-      }
-      const cum = [0];
-      for (let i = 1; i < a.length; i++) cum.push(cum[i - 1] + a[i].distanceTo(a[i - 1]));
-      const L = cum[cum.length - 1] || 1e-6;
-      const cs = [];
-      let ki = 0;
-      for (let j = 0; j <= MNL; j++) {
-        const s = (j / MNL) * L;
-        while (ki < a.length - 2 && cum[ki + 1] < s) ki++;
-        const t = (s - cum[ki]) / (cum[ki + 1] - cum[ki] || 1e-9);
-        cs.push(a[ki].clone().lerp(a[ki + 1], clamp(t, 0, 1)));
+      // Centripetal Catmull-Rom spline sampling (C1/C2 continuous smooth path)
+      let cs;
+      if (pts.length >= 3) {
+        const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
+        cs = curve.getPoints(MNL);
+      } else {
+        cs = [];
+        for (let j = 0; j <= MNL; j++) cs.push(pts[0].clone().lerp(pts[pts.length - 1], j / MNL));
       }
 
-      const b0 = clamp(rest.tp / L, 0, 0.45);
-      const b1 = clamp(1 - rest.td / L, b0 + 0.1, 1);
+      const b0 = clamp(m.belly[0], 0.01, 0.45);
+      const b1 = clamp(m.belly[1], b0 + 0.14, 0.99);
       const fan = Array.isArray(m.w);
+      const layer = 0.0028 * (FLAYER[m.id] || 0) + 0.002;
       const hit = { d: 0, s: V(0, 0, 0), n: V(0, 0, 0), f: V(0, 0, 0), k: null };
+
       const ro = [];
       const hd = new Float32Array(MNL + 1);
       const hs = [];
+      const hk = [];
       for (let j = 0; j <= MNL; j++) {
         HOST.coreHit(cs[j], cores, hit);
         ro.push((fan ? hit.f : hit.n).clone());
         hd[j] = hit.d;
         hs.push(hit.s.clone());
+        hk.push(hit.k ? [hit.k] : []);
       }
+
+      // Smooth surface normals along the spline so cross-sections never twist sharply
       const smoothedO = [];
       for (let j = 0; j <= MNL; j++) {
         const o = V(0, 0, 0);
-        for (let q = -2; q <= 2; q++) o.add(ro[clamp(j + q, 0, MNL)]);
+        for (let q = -3; q <= 3; q++) o.add(ro[clamp(j + q, 0, MNL)]);
         smoothedO.push(o.normalize());
       }
 
@@ -1195,27 +1845,48 @@
         out.normalize();
         side.copy(tng).cross(out).normalize();
 
-        const inB = s > b0 && s < b1 ? Math.pow(Math.sin((Math.PI * (s - b0)) / (b1 - b0)), 0.5) : 0;
-        const tt = Math.min(m.th * 0.25, 0.004);
+        // Smooth fusiform/organic belly curve (rounded ends, never blunt chopped rectangles!)
+        const u = s > b0 && s < b1 ? (s - b0) / (b1 - b0) : 0;
+        const inB = s > b0 && s < b1 ? Math.pow(Math.sin(Math.PI * u), 0.82) : 0;
+        // Soft taper at extreme origin/insertion tips so tendons blend organically into bone
+        const tipTaper = smoothstep(0.0, 0.055, s) * smoothstep(1.0, 0.945, s);
+        const tt = Math.min(m.th * 0.22, 0.0038) * (0.35 + 0.65 * tipTaper);
+
         let hw;
         if (fan) {
           const [w0, wm, w1] = m.w;
           const wc = 2 * wm - (w0 + w1) / 2;
           const fw = Math.max(0.004, ((1 - s) * (1 - s) * w0 + 2 * s * (1 - s) * wc + s * s * w1) / 2);
-          hw = lerp(m.apo ? fw * m.apo : Math.min(fw, 0.006), fw, smoothstep(0, 0.35, inB) + ((s <= b0 && b0 < 0.02) || (s >= b1 && b1 > 0.98) ? 1 : 0));
+          const endW = m.apo ? fw * m.apo : Math.min(fw * 0.55, 0.012);
+          hw = lerp(endW, fw, smoothstep(0, 0.36, inB)) * (0.52 + 0.48 * tipTaper);
         } else {
-          hw = lerp(m.apo ? (m.w / 2) * m.apo : Math.min(m.w * 0.3, 0.012) / 2, m.w / 2, inB);
+          const endW = m.apo ? (m.w / 2) * m.apo : Math.min(m.w * 0.28, 0.010) / 2;
+          hw = lerp(endW, m.w / 2, smoothstep(0, 0.42, inB)) * (0.45 + 0.55 * tipTaper);
         }
         const ht = lerp(tt, m.th / 2, inB);
-        ctr.copy(hd[j] > 0 ? cs[j] : hs[j]).addScaledVector(out, (hd[j] > 0 ? ht * 0.5 : ht) + 0.003);
-        const td = 1 - smoothstep(0, 0.25, inB);
+
+        // Keep origin & insertion tips tightly docked on the bone point (hd), lift belly softly onto core
+        const bellyLift = smoothstep(0, 0.25, tipTaper);
+        const basePt = (hd[j] > 0 || bellyLift < 0.2) ? cs[j] : hs[j];
+        ctr.copy(basePt).addScaledVector(out, (hd[j] > 0 ? ht * 0.42 : ht * 0.92) * bellyLift + layer * bellyLift);
+
+        const td = 1 - smoothstep(0.0, 0.38, inB);
+        const wide = hw > 0.018;
 
         for (let i = 0; i <= MNR; i++) {
-          const ang = (i / MNR) * Math.PI * 2;
-          const co = Math.cos(ang);
-          const si = Math.sin(ang);
+          const co = COS_RING[i];
+          const si = SIN_RING[i];
           const v = j * (MNR + 1) + i;
           vv.copy(ctr).addScaledVector(out, ht * co).addScaledVector(side, hw * si);
+
+          // Wrap wide muscles organically around underlying 3D pelvis/ribcage/shoulder cores!
+          if (wide && (co < 0 || fan) && bellyLift > 0.3 && hk[j].length) {
+            HOST.coreHit(vv, hk[j], hit);
+            if (hit.d < 0.001) {
+              vv.copy(hit.s).addScaledVector(hit.n, 0.0012 + layer * 0.5 + (co > 0 ? 1.85 * ht * co : 0));
+            }
+          }
+
           pos[v * 3] = vv.x;
           pos[v * 3 + 1] = vv.y;
           pos[v * 3 + 2] = vv.z;
@@ -1226,97 +1897,82 @@
           nor[v * 3] = nx / nl;
           nor[v * 3 + 1] = ny / nl;
           nor[v * 3 + 2] = nz / nl;
-          actArr[v] = st.act;
+          actArr[v] = actVal;
           tendArr[v] = td;
         }
       }
+
       g.attributes.position.needsUpdate = true;
       g.attributes.normal.needsUpdate = true;
       g.attributes.act.needsUpdate = true;
       g.attributes.tend.needsUpdate = true;
+      // Compute smooth averaged vertex normals so wrapped muscles have zero creases!
+      g.computeVertexNormals();
     }
 
     _updateShell(c) {
-      const { g, sh, hipY, shY, shY0, headY, hipHalfW, shHalfW, tiltRad, ribXScale, ribZScale, pelvisVertScale, sacrumBack, sacrumUp, dxAcrom, P, gp, sp } = c;
+      const { g, sh, hipY, shY, shY0, hipHalfW, shHalfW, tiltRad, ribXScale, ribZScale, pelvisVertScale, P, gp, sp, gluteBounds } = c;
 
-      // ---- 1. Continuous lofted torso + pelvis + glutes + traps + neck ----
       const R = this.torsoRings;
       const S = this.torsoSegs;
       const pos = this.torsoGeo.attributes.position.array;
 
-      const yMin = hipY - 0.135; // just below subgluteal fold
-      const yMax = shY0 + 0.135; // upper neck
+      const yMin = hipY - 0.135;
+      const yMax = shY0 + 0.135;
       const crestY = hipY + 0.125 * pelvisVertScale;
       const trochY = hipY - 0.018 - g.tH * 0.022;
       const waistY = Math.max(crestY + 0.075, hipY + 0.215);
       const ribY = hipY + 0.36;
       const chestY = hipY + 0.43;
 
-      // Key anatomical silhouette widths/depths driven directly by bone + muscle params
       const crestLat = hipHalfW + 0.068 * (1 + g.tW * 0.16) + g.tV * 0.008;
       const trochLat = hipHalfW + 0.078 * (1 + g.tW * 0.10) + g.tV * 0.017 + g.tA * 0.006;
       const dipGap = crestY - trochY;
       const dipStrength = clamp((dipGap - 0.095) / 0.11, 0, 1) * clamp(0.036 - g.tV * 0.006 - g.tA * 0.003, 0.005, 0.040);
       const waistLat = 0.126 * (0.55 + 0.45 * ribZScale) + g.tW * 0.004 - g.tL * 0.004;
       const ribLat = 0.156 * ribZScale;
-      const shShoulderLat = Math.max(shHalfW - 0.010, ribLat + 0.018);
+      const shShoulderLat = Math.max(shHalfW - 0.008, ribLat + 0.018);
 
-      // Posterior glute bulge hugging the real 3D OpenSim gluteus maximus cleanly!
-      const glutePeakY = hipY + 0.012 + g.tSH * 0.022 + Math.sin(tiltRad) * 0.024 - g.tA * 0.014;
-      const gluteBackExtra =
-        0.026 +
-        (gp.gluteVolume / 100) * 0.042 +
-        sacrumBack * 0.90 +
-        Math.sin(tiltRad) * 0.045;
-      const upperShelfBoost = Math.max(0, g.tSP * 0.018 + g.tL * 0.014);
+      // Sync skin silhouette directly to the actual sculpted 3D glute mesh bounds (zero ghost bubble!)
+      const baseBackX = 0.088 * (0.62 + 0.38 * ribXScale);
+      const glutePeakY = gluteBounds ? gluteBounds.peakY : hipY;
+      const targetBackExtent = gluteBounds ? Math.max(baseBackX + 0.025, -gluteBounds.minX + 0.008) : (baseBackX + 0.055);
+      const gluteBackExtra = Math.max(0.022, targetBackExtent - baseBackX);
+      const sigUp = gluteBounds ? clamp((gluteBounds.topY - glutePeakY) * 0.92, 0.055, 0.115) : 0.075;
+      const sigDn = gluteBounds ? clamp((glutePeakY - gluteBounds.botY) * 0.92, 0.050, 0.110) : 0.068;
 
-      // Lumbar hollow & belly shift
-      const lordArch = lerp(-0.005, 0.042, gp.lumbarLordosis / 100);
-      const bellyShift = Math.max(0, (tiltRad - 0.08) * 0.065);
-
-      // Trapezius top climb along neck
-      const trapClimbY = shY + 0.065 + sh.tTR * 0.048;
+      const lordArch = lerp(-0.005, 0.040, gp.lumbarLordosis / 100);
+      const bellyShift = Math.max(0, (tiltRad - 0.08) * 0.060);
+      const trapClimbY = shY + 0.065 + sh.tTR * 0.042;
 
       for (let ri = 0; ri < R; ri++) {
         const v = ri / (R - 1);
         const y = lerp(yMin, yMax, v);
 
-        // Smooth base lateral half-width along torso height
         let latW;
         if (y < trochY) {
-          const t = smoothstep(yMin, trochY, y);
-          latW = lerp(trochLat * 0.85, trochLat, t);
+          latW = lerp(trochLat * 0.85, trochLat, smoothstep(yMin, trochY, y));
         } else if (y < crestY) {
           const t = (y - trochY) / Math.max(0.02, crestY - trochY);
-          const dipBell = Math.sin(t * Math.PI);
-          latW = lerp(trochLat, crestLat, smoothstep(0, 1, t)) - dipStrength * dipBell;
+          latW = lerp(trochLat, crestLat, smoothstep(0, 1, t)) - dipStrength * Math.sin(t * Math.PI);
         } else if (y < waistY) {
-          const t = smoothstep(crestY, waistY, y);
-          latW = lerp(crestLat, waistLat, t);
+          latW = lerp(crestLat, waistLat, smoothstep(crestY, waistY, y));
         } else if (y < ribY) {
-          const t = smoothstep(waistY, ribY, y);
-          latW = lerp(waistLat, ribLat, t);
+          latW = lerp(waistLat, ribLat, smoothstep(waistY, ribY, y));
         } else if (y < shY) {
-          const t = smoothstep(ribY, shY, y);
-          latW = lerp(ribLat, shShoulderLat, t);
+          latW = lerp(ribLat, shShoulderLat, smoothstep(ribY, shY, y));
         } else if (y < trapClimbY) {
           const t = smoothstep(shY, trapClimbY, y);
           const neckW = 0.058 + sh.tTR * 0.005;
-          // Convex traps when trapsHeight is high, crisp angular shoulder when low
           const pCurve = lerp(0.55, 1.45, sp.trapsHeight / 100);
           latW = lerp(shShoulderLat * 0.92, neckW, Math.pow(t, pCurve));
         } else {
           latW = 0.057 + sh.tTR * 0.004;
         }
 
-        // Anterior & posterior base depths
-        let frontX = 0.105 * (0.55 + 0.45 * ribXScale);
-        let backX = 0.095 * (0.58 + 0.42 * ribXScale);
-
-        // Lower pelvis & pubis front
+        let frontX;
         if (y < crestY) {
-          const t = smoothstep(yMin, crestY, y);
-          frontX = lerp(0.098, 0.112 + bellyShift * 0.55, t);
+          frontX = lerp(0.098, 0.112 + bellyShift * 0.55, smoothstep(yMin, crestY, y));
         } else if (y < waistY) {
           frontX = lerp(0.112 + bellyShift * 0.55, 0.102 * (0.62 + 0.38 * ribXScale) + bellyShift * 0.45, smoothstep(crestY, waistY, y));
         } else if (y < chestY) {
@@ -1327,34 +1983,28 @@
           frontX = lerp(0.095 * (0.65 + 0.35 * ribXScale), 0.058, smoothstep(shY + 0.04, yMax, y));
         }
 
-        // Back curve: C2-smooth glute dome + upper shelf + lumbar lordosis hollow + thoracic curve + neck
         const dyG = y - glutePeakY;
-        const sigUp = lerp(0.062, 0.088, clamp(g.shelfScore, 0, 1)) + Math.max(0, g.tSH) * 0.012;
-        const sigDn = 0.052 + g.tA * 0.016;
         const rawBell = dyG >= 0
-          ? Math.exp(-Math.pow(dyG / sigUp, 2.1))
-          : Math.exp(-Math.pow(-dyG / sigDn, 2.2));
-        const bottomTuck = smoothstep(yMin, yMin + 0.050, y);
-        const shelfBell = dyG > 0
-          ? Math.exp(-Math.pow((dyG - sigUp * 0.45) / (sigUp * 0.52), 2)) * upperShelfBoost * 4.2
-          : 0;
-        const gDome = Math.max(0, (rawBell + shelfBell) * bottomTuck);
+          ? Math.exp(-Math.pow(dyG / sigUp, 2.0))
+          : Math.exp(-Math.pow(-dyG / sigDn, 2.1));
+        const bottomTuck = smoothstep(yMin, yMin + 0.045, y);
+        const gDome = Math.max(0, rawBell * bottomTuck);
 
-        // Lumbar hollow centered around y = hipY + 0.19
-        const lumU = clamp((y - (hipY + 0.07)) / 0.25, 0, 1);
-        const lumHollow = (y > hipY + 0.07 && y < hipY + 0.32) ? lordArch * Math.sin(lumU * Math.PI) : 0;
+        const lumStart = Math.max(hipY + 0.11, glutePeakY + sigUp * 0.72);
+        const lumU = clamp((y - lumStart) / 0.22, 0, 1);
+        const lumHollow = (y > lumStart && y < lumStart + 0.22) ? lordArch * Math.sin(lumU * Math.PI) : 0;
 
+        let backX;
         if (y < shY + 0.04) {
-          const thor = smoothstep(waistY, ribY + 0.05, y) * (1 - smoothstep(ribY + 0.05, shY + 0.06, y)) * 0.025 * ribXScale;
-          backX = 0.088 * (0.62 + 0.38 * ribXScale) + thor - lumHollow + gDome * gluteBackExtra;
+          const thor = smoothstep(waistY, ribY + 0.05, y) * (1 - smoothstep(ribY + 0.05, shY + 0.06, y)) * 0.024 * ribXScale;
+          backX = baseBackX + thor - lumHollow + gDome * gluteBackExtra;
         } else {
           const t = smoothstep(shY + 0.04, yMax, y);
-          const trapBack = (1 - t) * (0.015 + Math.max(0, sh.tTR) * 0.018);
-          backX = lerp(0.088 * (0.62 + 0.38 * ribXScale) + trapBack, 0.056, t);
+          const trapBack = (1 - t) * (0.014 + Math.max(0, sh.tTR) * 0.014);
+          backX = lerp(baseBackX + trapBack, 0.056, t);
         }
         backX = Math.max(0.042, backX);
 
-        // Build ring vertices around θ ∈ [0, 2π] (cosθ = +X front / -X back, sinθ = ±Z lateral)
         for (let si = 0; si <= S; si++) {
           const th = (si / S) * Math.PI * 2;
           const ct = Math.cos(th);
@@ -1363,33 +2013,29 @@
           let rx = isBack ? backX : frontX;
           let rz = latW;
 
-          // Subtle bilateral gluteal cleft & cheek sculpting on posterior lower half
           if (isBack && gDome > 0.02) {
             const backAmt = -ct;
-            const cleft = Math.exp(-Math.pow(st / 0.16, 2)) * 0.026 * gDome * backAmt;
-            const cheek = Math.exp(-Math.pow((Math.abs(st) - 0.50) / 0.36, 2)) * 0.016 * gDome * backAmt;
+            const cleft = Math.exp(-Math.pow(st / 0.16, 2)) * 0.024 * gDome * backAmt;
+            const cheek = Math.exp(-Math.pow((Math.abs(st) - 0.50) / 0.36, 2)) * 0.015 * gDome * backAmt;
             rx = Math.max(0.04, rx - cleft + cheek);
           }
 
-          // Subtle chest/sternum hollow & pec contour on anterior upper torso
           if (!isBack && y > waistY + 0.06 && y < shY - 0.02) {
             const chestBand = Math.sin(clamp((y - (waistY + 0.06)) / (shY - 0.02 - (waistY + 0.06)), 0, 1) * Math.PI);
             const pec = Math.exp(-Math.pow((Math.abs(st) - 0.44) / 0.32, 2)) * 0.012 * chestBand * ct;
             rx += pec;
           }
 
-          const x = ct * rx;
-          const z = st * rz;
           const idx = (ri * (S + 1) + si) * 3;
-          pos[idx] = x;
+          pos[idx] = ct * rx;
           pos[idx + 1] = y;
-          pos[idx + 2] = z;
+          pos[idx + 2] = st * rz;
         }
       }
       this.torsoGeo.attributes.position.needsUpdate = true;
       this.torsoGeo.computeVertexNormals();
 
-      // ---- 2. Paired sculpted legs (thigh -> knee -> shin -> ankle) ----
+      // Paired legs
       const LR = this.legRings;
       const LS = this.legSegs;
       for (const s of ['L', 'R']) {
@@ -1401,31 +2047,21 @@
         const ankP = P['ankle' + s];
 
         for (let ri = 0; ri < LR; ri++) {
-          const u = ri / (LR - 1); // 0 = upper thigh (hipY - 0.08), 1 = ankle
-          let cx;
-          let cy;
-          let cz;
+          const u = ri / (LR - 1);
+          let cx; let cy; let cz; let rLat; let rAP;
           if (u < 0.52) {
             const t = u / 0.52;
             cy = lerp(hipY - 0.06, kneeP.y, t);
             cx = lerp(hipP.x - 0.005, kneeP.x, t);
             cz = lerp(hipP.z + kSide * 0.012, kneeP.z, t);
-          } else {
-            const t = (u - 0.52) / 0.48;
-            cy = lerp(kneeP.y, ankP.y, t);
-            cx = lerp(kneeP.x, ankP.x, t);
-            cz = lerp(kneeP.z, ankP.z, t);
-          }
-          // Taper radius: thigh full -> knee taper -> calf swell -> ankle slim
-          let rLat;
-          let rAP;
-          if (u < 0.52) {
-            const t = u / 0.52;
             const topR = 0.080 + g.tW * 0.008 + g.tV * 0.008;
             rLat = lerp(topR, 0.052, Math.pow(t, 0.85));
             rAP = lerp(topR * 1.04, 0.056, Math.pow(t, 0.85));
           } else {
             const t = (u - 0.52) / 0.48;
+            cy = lerp(kneeP.y, ankP.y, t);
+            cx = lerp(kneeP.x, ankP.x, t);
+            cz = lerp(kneeP.z, ankP.z, t);
             const calf = Math.sin(clamp((t - 0.05) / 0.65, 0, 1) * Math.PI) * 0.014;
             rLat = lerp(0.052, 0.034, t) + calf * 0.7;
             rAP = lerp(0.056, 0.036, t) + calf;
@@ -1442,11 +2078,11 @@
         gLeg.computeVertexNormals();
       }
 
-      // ---- 3. Paired sculpted arms + deltoid caps (шарик vs длинное прикрепление!) ----
+      // Paired arms + deltoid caps
       const AR = this.armRings;
       const AS = this.armSegs;
-      const deltEndU = clamp(0.24 + sh.tDA * 0.11, 0.14, 0.38); // fraction along full arm
-      const deltBulge = 0.012 + (sp.deltVolume / 100) * 0.028 * (sh.tDA < 0 ? 1 + (-sh.tDA) * 0.28 : 1);
+      const deltEndU = clamp(0.24 + sh.tDA * 0.11, 0.14, 0.38);
+      const deltBulge = 0.012 + (sp.deltVolume / 100) * 0.026 * (sh.tDA < 0 ? 1 + (-sh.tDA) * 0.26 : 1);
 
       for (const s of ['L', 'R']) {
         const kSide = s === 'L' ? 1 : -1;
@@ -1457,10 +2093,8 @@
         const haP = P['ha' + s];
 
         for (let ri = 0; ri < AR; ri++) {
-          const u = ri / (AR - 1); // 0 = acromion top, 1 = wrist
-          let cx;
-          let cy;
-          let cz;
+          const u = ri / (AR - 1);
+          let cx; let cy; let cz;
           if (u < 0.56) {
             const t = u / 0.56;
             cx = lerp(shP.x, elP.x, t);
@@ -1472,8 +2106,6 @@
             cy = lerp(elP.y, haP.y, t);
             cz = lerp(elP.z, haP.z, t);
           }
-
-          // Top cap closes smoothly over acromion
           const capRound = u < 0.06 ? Math.sin((u / 0.06) * Math.PI * 0.5) : 1;
           const deltEnv = u < deltEndU ? Math.sin(clamp(u / deltEndU, 0, 1) * Math.PI) : 0;
           const baseR = u < 0.56 ? lerp(0.044, 0.037, u / 0.56) : lerp(0.037, 0.025, (u - 0.56) / 0.44);
@@ -1483,7 +2115,6 @@
           for (let si = 0; si <= AS; si++) {
             const th = (si / AS) * Math.PI * 2;
             const st = Math.sin(th);
-            // Extra lateral deltoid flare outward away from torso
             const outBoost = st * kSide > 0 ? deltEnv * deltBulge * 0.35 * (st * kSide) : 0;
             const idx = (ri * (AS + 1) + si) * 3;
             pArr[idx] = cx + Math.cos(th) * rAP;
@@ -1495,7 +2126,6 @@
         gArm.computeVertexNormals();
       }
 
-      // ---- 4. Head ----
       if (this.headMesh) {
         this.headMesh.position.set(P.head.x, P.head.y - 0.032, 0);
       } else {
@@ -1503,20 +2133,19 @@
       }
     }
 
-    _updatePinsAndCallouts(zoneId, c) {
-      const { g, sh, hipY, shY, shY0, hipHalfW, shHalfW, qApt, pelvisVertScale, pelvisZScale, sacrumUp, sacrumBack, ribXScale, ribZScale, dyStern, P } = c;
-      const hipPivot = V(0, hipY, 0);
-      const aptPt = (x, y, z) => V(x, y, z).sub(hipPivot).applyQuaternion(qApt).add(hipPivot);
-
+    /** Computes EVERY X-ray landmark pin directly through boneMat so pins NEVER drift off bones! */
+    _updatePinsAndCallouts(zoneId, boneMat, spineDeltaY, c) {
+      const { g, sh } = c;
       const list = [];
       if (zoneId === 'glutes') {
-        const crestL = aptPt(0.01, hipY + 0.145 * pelvisVertScale, hipHalfW + 0.050 * pelvisZScale);
-        const crestR = aptPt(0.01, hipY + 0.145 * pelvisVertScale, -(hipHalfW + 0.050 * pelvisZScale));
-        const sacrumP = aptPt(-0.088 - sacrumBack, hipY + 0.095 + sacrumUp, 0);
-        const trochL = V(-0.012, hipY - 0.015 - g.tH * 0.012, hipHalfW + 0.055 * (1 + g.tH * 0.12));
-        const trochR = V(-0.012, hipY - 0.015 - g.tH * 0.012, -(hipHalfW + 0.055 * (1 + g.tH * 0.12)));
-        const insL = P.hipL.clone().lerp(P.kneeL, clamp(0.18 + g.tA * 0.13, 0.07, 0.36)).add(V(-0.025, 0, 0.028));
-        const lumbarP = V(-0.04 + Math.max(0, g.tL * 0.032), hipY + 0.21, 0);
+        const crestL = V(0.165, 0.012, 0.048).applyMatrix4(boneMat.pelvis.L);
+        const crestR = V(0.165, 0.012, 0.048).applyMatrix4(boneMat.pelvis.R);
+        const sacrumP = V(0.110, -0.112, 0).applyMatrix4(boneMat.sacrum);
+        const trochL = V(0.010, -0.010, 0.056).applyMatrix4(boneMat.femur.L);
+        const trochR = V(0.010, -0.010, 0.056).applyMatrix4(boneMat.femur.R);
+        const insX = clamp(0.125 + g.tA * 0.055, 0.06, 0.23);
+        const insL = V(insX, -0.020, 0.042).applyMatrix4(boneMat.femur.L);
+        const lumbarP = V(0.24, -0.050 + spineDeltaY(0.24), 0).applyMatrix4(boneMat.spine);
 
         list.push(
           { pt: crestL, label: 'Гребень таза', showTag: true },
@@ -1528,13 +2157,14 @@
           { pt: lumbarP, label: `Поясница (${g.tiltDeg}°)`, showTag: true },
         );
       } else {
-        const scP = V(0.048 + dyStern, shY0 + 0.02, 0.015);
-        const acromL = V(-0.008, shY + 0.022, shHalfW);
-        const acromR = V(-0.008, shY + 0.022, -shHalfW);
-        const deltInsL = P.shL.clone().lerp(P.elL, clamp(0.41 + sh.tDA * 0.16, 0.23, 0.58)).add(V(0, 0, 0.020));
-        const deltInsR = P.shR.clone().lerp(P.elR, clamp(0.41 + sh.tDA * 0.16, 0.23, 0.58)).add(V(0, 0, -0.020));
-        const scapL = V(-0.092 * ribXScale, shY - 0.06, Math.min(shHalfW - 0.03, 0.115 * ribZScale));
-        const ribL = V(0.055 * ribXScale, shY0 - 0.20, 0.132 * ribZScale);
+        const scP = V(0.524, 0.014, 0.018).applyMatrix4(boneMat.clavicle.L);
+        const acromL = V(0.546, -0.008, 0.168).applyMatrix4(boneMat.scapula.L);
+        const acromR = V(0.546, -0.008, 0.168).applyMatrix4(boneMat.scapula.R);
+        const insX = clamp(0.132 + sh.tDA * 0.052, 0.076, 0.192);
+        const deltInsL = V(insX, 0.000, 0.012).applyMatrix4(boneMat.humerus.L);
+        const deltInsR = V(insX, 0.000, 0.012).applyMatrix4(boneMat.humerus.R);
+        const scapL = V(0.506, -0.080, 0.118).applyMatrix4(boneMat.scapula.L);
+        const ribL = V(0.35, 0.052, 0.124).applyMatrix4(boneMat.ribs);
 
         list.push(
           { pt: scP, label: 'Ключица / грудина', showTag: true },
@@ -1573,10 +2203,10 @@
   const fState = {
     active: false,
     zoneId: anatomyZones[0].id,
-    layer: 'muscles', // 'muscles' | 'xray'
+    layer: 'muscles',
     comparing: false,
-    editSlot: 'a', // 'a' | 'b'
-    viewId: 'split', // 'split' | 'back' | 'side' | 'front' | 'q34'
+    editSlot: 'a',
+    viewId: 'split',
     showLabels: true,
     openL: true,
     openR: true,
@@ -1591,7 +2221,6 @@
     };
   }
 
-  // Dedicated secondary camera for dual-angle 3D split view
   const camLeft = camera.clone();
   const camRight = camera.clone();
   const splitOrbit = { leftYaw: 0, leftPitch: 0, rightYaw: 0, rightPitch: 0 };
@@ -1612,7 +2241,6 @@
     return isPhone() || (stage.clientWidth || window.innerWidth) < 1200;
   }
 
-  // DOM references
   const appEl = document.getElementById('app');
   const modeSwitch = document.getElementById('modeSwitch');
   const formsTitle = document.getElementById('formsTitle');
@@ -1630,7 +2258,6 @@
   const formsLabelsBtn = document.getElementById('formsLabelsBtn');
   const formsResetBtn = document.getElementById('formsResetBtn');
 
-  // Floating 3D bone callout tag pool
   const boneTags = [];
   function ensureBoneTags(n) {
     while (boneTags.length < n) {
@@ -1802,15 +2429,9 @@
     for (let i = 0; i < boneTags.length; i++) {
       const el = boneTags[i];
       const item = list[i];
-      if (!item) {
-        el.style.display = 'none';
-        continue;
-      }
+      if (!item) { el.style.display = 'none'; continue; }
       const p = item.pt.clone().project(cam);
-      if (p.z < -1 || p.z > 1) {
-        el.style.display = 'none';
-        continue;
-      }
+      if (p.z < -1 || p.z > 1) { el.style.display = 'none'; continue; }
       el.style.display = '';
       const html = `<i></i>${item.label}`;
       if (el._h !== html) { el.innerHTML = html; el._h = html; }
@@ -1818,14 +2439,12 @@
       const bh = el.offsetHeight || 20;
       let sx = vpX + (p.x * 0.5 + 0.5) * vpW;
       let sy = vpY + (-p.y * 0.5 + 0.5) * vpH - bh / 2;
-      // Push outward cleanly to left or right of center so labels stay readable
       const isLeft = sx < vpX + vpW * 0.5;
       sx = isLeft ? sx - bw - 14 : sx + 14;
       sx = clamp(sx, vpX + 6, vpX + vpW - bw - 6);
       sy = clamp(sy, vpY + 32, vpY + vpH - bh - 6);
       placed.push({ el, x: sx, y: sy, w: bw, h: bh });
     }
-    // Simple non-overlap relaxation
     placed.sort((a, b) => a.y - b.y);
     for (let i = 1; i < placed.length; i++) {
       for (let j = 0; j < i; j++) {
@@ -1866,13 +2485,11 @@
     const isDual = !fState.comparing && fState.viewId === 'split';
     controls.enabled = !isDual;
 
-    // Clear whole canvas cleanly
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, W, H);
     renderer.clear();
 
     if (isDual) {
-      // TWO LIVE 3D VIEWPORTS SIDE BY SIDE (Back + Profile for Glutes; Front + Profile for Shoulders)
       const halfW = Math.floor(rect.w / 2);
       const vpH = Math.floor(rect.h);
       const yGL = Math.max(0, Math.floor(H - rect.y1));
@@ -1884,14 +2501,12 @@
       rigB.root.visible = false;
       renderer.setScissorTest(true);
 
-      // Left viewport
       const xL = Math.floor(rect.x0);
       setViewportCamera(camLeft, vL.dir, splitOrbit.leftYaw, splitOrbit.leftPitch, zone.cameraTargetY, dist, aspect);
       renderer.setViewport(xL, yGL, halfW, vpH);
       renderer.setScissor(xL, yGL, halfW, vpH);
       renderer.render(scene, camLeft);
 
-      // Right viewport
       const xR = xL + halfW;
       const wR = Math.floor(rect.w) - halfW;
       setViewportCamera(camRight, vR.dir, splitOrbit.rightYaw, splitOrbit.rightPitch, zone.cameraTargetY, dist, wR / Math.max(1, vpH));
@@ -1900,10 +2515,8 @@
       renderer.render(scene, camRight);
 
       renderer.setScissorTest(false);
-      // Show bone labels cleanly on the right (profile) viewport when X-ray + labels are on
       updateBoneCalloutTags(rigA, camRight, xR, rect.y0, wR, vpH);
     } else if (fState.comparing) {
-      // TWO SYNCHRONIZED 3D FIGURES (A on Left, B on Right) WITH SHARED LIVE 360° ORBIT!
       const halfW = Math.floor(rect.w / 2);
       const vpH = Math.floor(rect.h);
       const yGL = Math.max(0, Math.floor(H - rect.y1));
@@ -1915,14 +2528,12 @@
       renderer.setScissorTest(true);
       const xL = Math.floor(rect.x0);
 
-      // Render Figure A
       rigA.root.visible = true;
       rigB.root.visible = false;
       renderer.setViewport(xL, yGL, halfW, vpH);
       renderer.setScissor(xL, yGL, halfW, vpH);
       renderer.render(scene, camera);
 
-      // Render Figure B with identical camera & lighting!
       const xR = xL + halfW;
       const wR = Math.floor(rect.w) - halfW;
       rigA.root.visible = false;
@@ -1934,7 +2545,6 @@
       renderer.setScissorTest(false);
       hideBoneTags();
     } else {
-      // SINGLE FULL-FRAME 360° INTERACTIVE 3D VIEW
       const vpX = Math.floor(rect.x0);
       const vpW = Math.floor(rect.w);
       const vpH = Math.floor(rect.h);
@@ -1954,7 +2564,6 @@
     }
   }
 
-  // Smooth drag-orbit directly inside the «2 ракурса» dual-viewport mode too!
   const glCanvas = document.getElementById('gl');
   glCanvas.addEventListener('pointerdown', (e) => {
     if (!fState.active || fState.comparing || fState.viewId !== 'split') return;
@@ -2051,7 +2660,6 @@
     const curP = activeEditParams();
     formsParamsPane.innerHTML = '';
 
-    // 1. Modular Zone switcher (rendered dynamically from anatomyZones!)
     const zTitle = document.createElement('h3');
     zTitle.textContent = 'Зона тела';
     formsParamsPane.appendChild(zTitle);
@@ -2074,7 +2682,6 @@
     }
     formsParamsPane.appendChild(zGrid);
 
-    // 2. Active figure selector when in A vs B comparison mode
     if (fState.comparing) {
       const slotSeg = document.createElement('div');
       slotSeg.className = 'field';
@@ -2094,7 +2701,6 @@
       formsParamsPane.appendChild(slotSeg);
     }
 
-    // 3. One-click Archetype Presets
     const prHead = document.createElement('div');
     prHead.className = 'sec-head';
     prHead.innerHTML = `<h3>Готовые типажи${fState.comparing ? ' (для ' + (fState.editSlot === 'a' ? 'А' : 'Б') + ')' : ''}</h3><button class="linkbtn" id="fPresetReset">Нейтральный</button>`;
@@ -2114,7 +2720,6 @@
     }
     formsParamsPane.appendChild(prBox);
 
-    // 4. Shared locked muscle volume slider in A vs B mode
     if (fState.comparing) {
       for (const p of zone.params.filter((x) => zone.lockedMuscleKeys.includes(x.key))) {
         const box = document.createElement('div');
@@ -2124,7 +2729,6 @@
       }
     }
 
-    // 5. Skeletal / posture / attachment (+ muscle in single mode) sliders
     const sHead = document.createElement('h3');
     sHead.textContent = fState.comparing
       ? `Кости и прикрепления (${fState.editSlot === 'a' ? 'Фигура А' : 'Фигура Б'})`
@@ -2138,7 +2742,6 @@
       formsParamsPane.appendChild(renderSliderRow(p, curP[p.key] ?? p.defaultValue, ''));
     }
 
-    // Legend
     const leg = document.createElement('div');
     leg.className = 'f-legend';
     leg.innerHTML =
@@ -2287,7 +2890,6 @@
     renderFormsUI();
   };
 
-  // Left & right rail drawer toggles
   document.querySelectorAll('[data-fpane]').forEach((b) => {
     b.onclick = () => {
       const kind = b.dataset.fpane;
@@ -2310,7 +2912,6 @@
     };
   });
 
-  // Listen for skeleton.bin / head2.bin readiness & theme updates
   window.addEventListener('pm:skel-ready', () => {
     rigA.syncSkeleton();
     rigB.syncSkeleton();
@@ -2327,13 +2928,12 @@
       (document.documentElement.getAttribute('data-theme') !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
     FMAT.shellSkin.color.setHex(dark ? 0x9b8270 : 0xc8a48c);
     FMAT.shellXray.color.setHex(dark ? 0x7cb0e0 : 0x5c85ad);
-    FMAT.bone.color.setHex(dark ? 0xf2e8d2 : 0xeee3ca);
+    FMAT.bone.color.setHex(dark ? 0xf2e8d2 : 0xf0e6d0);
     FMAT.datum.color.setHex(dark ? 0x7c8b94 : 0x7a848a);
     formsDirty = true;
   }
   syncThemeColors();
 
-  // Register render/resize hook into index.html's animation loop
   window.__pmFormsHook = {
     get active() { return fState.active; },
     render: () => renderForms(),
@@ -2347,7 +2947,6 @@
     state: fState,
   };
 
-  // Support deep link ?mode=forms (and optional &zone=shoulders)
   try {
     const qp = new URLSearchParams(location.search);
     if (qp.get('zone') && anatomyZones.some((z) => z.id === qp.get('zone'))) {
