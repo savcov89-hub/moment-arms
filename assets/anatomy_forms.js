@@ -845,60 +845,62 @@
       const pelvisZScale = (hipHalfW / hipHalfW0) * (1 + g.tW * 0.08);
       const pelvisVertScale = 1 + g.tH * 0.28;
 
-      // Anterior pelvic tilt around hipY (+Z axis by -tiltRad: top -> +X front, sacrum -> -X back & +Y up)
+      // Anatomically accurate Anterior Pelvic Tilt (lumbarLordosis):
+      // Neutral standing tilt = 12°. Pivoting pelvis+sacrum around upper-anterior lumbosacral level (x=+0.02, y=hipY+0.145)
+      // means increasing anterior tilt (+tiltDelta) tips iliac crests forward (+X) while swinging sacrum, ischium & gluteal
+      // shelf cleanly BACKWARD (-X) and UPWARD (+Y), with the femur head following the rotated acetabulum!
       const tiltDeg = lerp(4, 28, gp.lumbarLordosis / 100);
+      const tiltDelta = (tiltDeg - 12) * D;
       const tiltRad = tiltDeg * D;
-      const qApt = new THREE.Quaternion().setFromAxisAngle(V(0, 0, 1), -tiltRad);
-      const mApt = new THREE.Matrix4().makeTranslation(0, hipY, 0)
+      const aptPivot = V(0.022, hipY + 0.145, 0);
+      const qApt = new THREE.Quaternion().setFromAxisAngle(V(0, 0, 1), -tiltDelta);
+      const mApt = new THREE.Matrix4().makeTranslation(aptPivot.x, aptPivot.y, 0)
         .multiply(new THREE.Matrix4().makeRotationFromQuaternion(qApt))
-        .multiply(new THREE.Matrix4().makeTranslation(0, -hipY, 0));
+        .multiply(new THREE.Matrix4().makeTranslation(-aptPivot.x, -aptPivot.y, 0));
+      const hipAcetab = V(0, hipY, 0).applyMatrix4(mApt);
 
-      // Sacrum height & posterior projection
-      const sacrumUp = g.tSH * 0.032 + g.tH * 0.020;
-      const sacrumBack = g.tSP * 0.030;
-      const sacrumPitch = g.tSP * 12 * D;
-
-      // Lumbar spine smooth deformation function (used identically for spine bone mesh AND spinal muscle points!)
-      const lordArch = lerp(-0.006, 0.044, gp.lumbarLordosis / 100);
-      const s1ShiftY = -sacrumBack * 0.35 + Math.sin(tiltRad) * 0.055;
-      const spineDeltaY = (ox) => {
-        if (ox >= 0.40) return 0;
-        const u = clamp((ox - 0.142) / (0.39 - 0.142), 0, 1);
-        return lordArch * Math.sin(u * Math.PI) + s1ShiftY * (1 - u) * (1 - u);
-      };
+      // Sacrum height (pure vertical world shift so raising sacrum NEVER pushes it forward!), posterior projection & pitch
+      const sacrumUp = g.tSH * 0.036 + g.tH * 0.020;
+      const sacrumBack = g.tSP * 0.034;
+      const sacrumPitch = g.tSP * 13 * D;
 
       // Ribcage width & depth (anchored posteriorly near spine y = -0.058)
       const ribZScale = 1 + sh.tRC * 0.24;
       const ribXScale = 1 + sh.tRC * 0.25;
       const ribOuterZ = 0.132 * ribZScale;
+      const upperRibOuterZ = 0.086 * ribZScale; // real upper ribs 1-3 half-width at clavicle height!
 
       // ---- WELDED SHOULDER GIRDLE KINEMATIC CHAIN ----
-      // Sternoclavicular joint moves forward strictly with the manubrium of the scaled ribcage!
+      // Sternoclavicular joint moves forward strictly with the manubrium of the scaled ribcage.
+      // Clavicle width (clavicleLength) and slope (clavicleAngle) are cleanly decoupled:
+      //  - clavicleLength controls full horizontal width (0% short 0.111m <-> 50% 0.153m <-> 100% wide 0.195m)
+      //    with ZERO dead zone and NEVER drops shoulders downward!
+      //  - ribcageWidth expands ribs independently without stretching neutral clavicles.
       const scPivot = V(0.525, 0.015, 0.014);
-      const dyStern = (ribXScale - 1) * (scPivot.y - (-0.058)); // exact ribs transform at SC!
-      const clavScale = 1 + sh.tCL * 0.28;
-      const clavRad = lerp(-13, 13, sp.clavicleAngle / 100) * D;
-      // Gentle yaw so lateral clavicle clears barrel ribcage cleanly without detaching from scapula
+      const dyStern = (ribXScale - 1) * (scPivot.y - (-0.058));
+      const dyBackRib = (ribXScale - 1) * (-0.099 - (-0.058));
       const clavTipLocal0 = V(0.542, -0.008, 0.153);
+      const clavDz0 = clavTipLocal0.z - scPivot.z; // 0.139 m
+      const clavScale = 1 + sh.tCL * 0.30; // 0.70 .. 1.30
+      const clavRad = lerp(-13, 13, sp.clavicleAngle / 100) * D;
+
+      // Only clamp against the REAL upper ribcage (not the wide lower ribs!) so short clavicles work cleanly
+      const minAcromZ = upperRibOuterZ + 0.018; // 0.104m at neutral ribs (< 0.111m -> zero dead zone!)
+      const targetZ = Math.max(minAcromZ, scPivot.z + clavDz0 * clavScale);
+      const targetDz = targetZ - scPivot.z;
+      const targetLift = clavDz0 * Math.sin(clavRad); // pure vertical slope set ONLY by clavicleAngle!
+      const effRad = Math.atan2(targetLift, targetDz);
+      const effScale = Math.hypot(targetLift, targetDz) / clavDz0;
+      // Gentle yaw around local X so sternal end rides manubrium while acromion glides smoothly over expanded back ribs
+      const clavYaw = Math.asin(clamp((dyStern - dyBackRib * 0.65) / Math.max(0.08, targetDz), -0.22, 0.22));
+
       const mClavLocal = new THREE.Matrix4()
         .makeTranslation(scPivot.x, scPivot.y + dyStern, scPivot.z)
-        .multiply(new THREE.Matrix4().makeRotationY(clavRad))
-        .multiply(new THREE.Matrix4().makeScale(1, 1, clavScale))
+        .multiply(new THREE.Matrix4().makeRotationX(clavYaw))
+        .multiply(new THREE.Matrix4().makeRotationY(effRad))
+        .multiply(new THREE.Matrix4().makeScale(1, 1, effScale))
         .multiply(new THREE.Matrix4().makeTranslation(-scPivot.x, -scPivot.y, -scPivot.z));
-      const clavTipAfter = clavTipLocal0.clone().applyMatrix4(mClavLocal);
-      // Ensure shoulder lateral width clears wide barrel ribcage smoothly
-      const minAcromZ = ribOuterZ + 0.018;
-      const extraOutZ = Math.max(0, minAcromZ - clavTipAfter.z);
-      if (extraOutZ > 0) {
-        const stretchZ = (clavTipAfter.z + extraOutZ - scPivot.z) / Math.max(0.05, clavTipAfter.z - scPivot.z);
-        mClavLocal.copy(
-          new THREE.Matrix4()
-            .makeTranslation(scPivot.x, scPivot.y + dyStern, scPivot.z)
-            .multiply(new THREE.Matrix4().makeRotationY(clavRad))
-            .multiply(new THREE.Matrix4().makeScale(1, 1, clavScale * stretchZ))
-            .multiply(new THREE.Matrix4().makeTranslation(-scPivot.x, -scPivot.y, -scPivot.z)),
-        );
-      }
+
       const acromLocal = clavTipLocal0.clone().applyMatrix4(mClavLocal);
       const dxAcrom = acromLocal.x - clavTipLocal0.x;
       const dyAcrom = acromLocal.y - clavTipLocal0.y;
@@ -915,7 +917,7 @@
       const shHalfW = glenoidLocal.z;
 
       // 2. Standing joint pose P derived strictly from the exact kinematic chain!
-      const armOut = Math.max(0.022, (ribOuterZ + 0.044) - shHalfW);
+      const armOut = Math.max(0.018, (ribOuterZ + 0.036) - shHalfW);
       const P = {
         hipMid: V(0, hipY, 0),
         shMid: V(0, shY0, 0),
@@ -924,8 +926,9 @@
       for (const [s, k] of [['L', 1], ['R', -1]]) {
         const footZ = Math.max(0.082, hipHalfW * 0.96);
         P['ankle' + s] = V(0, ah, footZ * k);
-        P['knee' + s] = V(0.008, ah + shankL, hipHalfW * 0.98 * k);
-        P['hip' + s] = V(0, hipY, hipHalfW * k);
+        P['knee' + s] = V(0.008 + hipAcetab.x * 0.35, ah + shankL, hipHalfW * 0.98 * k);
+        // Femur head sits strictly inside the anterior-tilted acetabulum!
+        P['hip' + s] = V(hipAcetab.x, hipAcetab.y, hipHalfW * k);
         P['heel' + s] = V(-0.055, 0, footZ * k);
         P['toe' + s] = V(0.185, 0, footZ * k);
         P['sh' + s] = V(shX, shY, shHalfW * k);
@@ -956,13 +959,24 @@
       // Spine base matrix (midline, s='L')
       segMatrix({ ...fr.L.spine, sa: 1, sl: 1 }, MREF.trunk, boneMat.spine, 0);
 
-      // Sacrum matrix (midline, tilted by mApt + sacrum height + posterior projection & pitch)
+      // Sacrum matrix: tilted by mApt first, then shifted purely vertically (+Y) & posteriorly (-X) so sacrumHeight NEVER flattens glutes!
       segMatrix({ ...fr.L.pelvis, sa: 1, sl: 1 + g.tW * 0.16, L: MREF.trunk }, MREF.trunk, boneMat.sacrum, 0);
-      mTmpA.makeTranslation(sacrumUp, -sacrumBack, 0);
       mTmpB.makeTranslation(0.15, -0.05, 0)
         .multiply(new THREE.Matrix4().makeRotationZ(-sacrumPitch))
         .multiply(new THREE.Matrix4().makeTranslation(-0.15, 0.05, 0));
-      boneMat.sacrum.multiply(mTmpA).multiply(mTmpB).premultiply(mApt);
+      boneMat.sacrum.multiply(mTmpB).premultiply(mApt);
+      boneMat.sacrum.premultiply(mTmpA.makeTranslation(-sacrumBack, sacrumUp, 0));
+
+      // Lumbar spine smooth deformation function WELDED directly to S1 on boneMat.sacrum!
+      const s1TopW = V(0.155, -0.050, 0).applyMatrix4(boneMat.sacrum);
+      const l5BaseW = V(0.155, -0.050, 0).applyMatrix4(boneMat.spine);
+      const s1ShiftX = s1TopW.x - l5BaseW.x;
+      const lordArch = lerp(-0.008, 0.048, gp.lumbarLordosis / 100);
+      const spineDeltaY = (ox) => {
+        if (ox >= 0.40) return 0;
+        const u = clamp((ox - 0.142) / (0.39 - 0.142), 0, 1);
+        return lordArch * Math.sin(u * Math.PI) + s1ShiftX * (1 - u) * (1 - u);
+      };
 
       // Ribs matrix (midline, anchored at posterior spine y = -0.058)
       segMatrix({ ...fr.L.spine, sa: 1, sl: 1 }, MREF.trunk, boneMat.ribs, 0);
@@ -974,9 +988,10 @@
       for (const s of ['L', 'R']) {
         const F = fr[s];
 
-        // Pelvis wing: scaled around acetabulum (x=0), pubic symphysis locked at Z=0, rotated by mApt
+        // Pelvis wing: scaled around neutral acetabulum (0, hipY, hipHalfW*k), pubic symphysis locked at Z=0, rotated by mApt!
         const mp = new THREE.Matrix4();
-        segMatrix({ ...F.hipj, sa: 1, sl: 1, L: MREF.trunk }, MREF.trunk, mp, 0);
+        const hipNeutralF = { ...F.hipj, O: V(0, hipY, hipHalfW * (s === 'L' ? 1 : -1)), sa: 1, sl: 1, L: MREF.trunk };
+        segMatrix(hipNeutralF, MREF.trunk, mp, 0);
         const symKeep = 0.088 * pelvisZScale - hipHalfW;
         mTmpA.makeTranslation(0, 0, symKeep).multiply(mTmpB.makeScale(pelvisVertScale, 1 + g.tW * 0.06, pelvisZScale));
         mp.multiply(mTmpA).premultiply(mApt);
@@ -1055,7 +1070,7 @@
 
       // 6. Update BONE-LOCKED 3D Muscles (limb/core + seamless sculpted anatomical sheets!)
       const mCtx = {
-        g, sh, qApt, hipY, hipHalfW, shHalfW, shX, shY, shY0,
+        g, sh, qApt, hipY, hipAcetab, hipHalfW, shHalfW, shX, shY, shY0,
         ribXScale, ribZScale, pelvisVertScale, pelvisZScale, dyStern, gp, sp,
       };
       this._update3DMuscles(zoneId, pose, boneMat, spineDeltaY, SKREF, mCtx);
@@ -1209,7 +1224,7 @@
 
     _makeCores(s, P, ctx) {
       const c = [];
-      const hipC = V(0, ctx.hipY + 0.015, 0);
+      const hipC = V(ctx.hipAcetab ? ctx.hipAcetab.x : 0, (ctx.hipAcetab ? ctx.hipAcetab.y : ctx.hipY) + 0.015, 0);
       c.push({
         e: true, p: hipC, q: ctx.qApt, qi: ctx.qApt.clone().invert(),
         r: V(0.092, 0.105 * ctx.pelvisVertScale, 0.138 * ctx.pelvisZScale),
@@ -1451,20 +1466,24 @@
             const u = ui / spec.nu; // 0 = upper iliac crest -> 0.5 = mid sacrum -> 1 = lower sacrotuberous/fold
 
             // Origin welded continuously across posterior iliac crest (boneMat.pelvis) -> dorsal sacrum & sacrotuberous line (boneMat.sacrum)
-            const tPel = clamp(u / 0.34, 0, 1);
+            const tPel = clamp(u / 0.30, 0, 1);
             const pOrigPel = V(
-              lerp(0.162, 0.130, tPel),
+              lerp(0.162, 0.134, tPel),
               lerp(-0.044, -0.078, tPel),
               lerp(0.020, -0.036, tPel),
             ).applyMatrix4(mPel);
-            const tSac = clamp((u - 0.22) / 0.78, 0, 1);
+            const tSac = clamp((u - 0.14) / 0.86, 0, 1);
             const pOrigSac = V(
-              lerp(0.144, 0.016, tSac),
-              lerp(-0.092, -0.110, tSac),
-              lerp(0.036, 0.010, tSac) * kSide,
+              lerp(0.156, 0.016, tSac),
+              lerp(-0.090, -0.110, tSac),
+              lerp(0.038, 0.010, tSac) * kSide,
             ).applyMatrix4(mSac);
-            const sacBlend = smoothstep(0.18, 0.36, u);
+            const sacBlend = smoothstep(0.12, 0.32, u);
             const p0 = pOrigPel.clone().lerp(pOrigSac, sacBlend);
+            // Smoothly follow sacrumHeight on upper-posterior iliac transition so high sacrum visibly lifts upper glute shelf!
+            if (u < 0.32) {
+              p0.y += g.tSH * 0.018 * (1 - u / 0.32);
+            }
 
             // Insertion welded strictly along IT band over trochanter -> gluteal tuberosity on boneMat.femur
             const insX = clamp(lerp(0.022, 0.172, Math.pow(u, 0.90)) + insShift * (0.45 + 0.55 * u), 0.014, 0.250);
@@ -1475,15 +1494,16 @@
             // Sculpted organic buttock dome: full lower-medial cushion closing the gluteal fold cleanly over ischium!
             const uBell = Math.sin(Math.pow(u, 0.82) * Math.PI);
             const lowerFill = smoothstep(0.50, 0.95, u);
-            const shelfLift = (1 - u) * Math.max(0, g.tSP * 0.012 + g.tL * 0.010);
+            const shelfLift = (1 - u) * Math.max(0, g.tSP * 0.016 + g.tL * 0.014);
+            const sacVertShift = g.tSH * 0.024 * (1 - u * 0.65);
             const m1 = p0.clone().lerp(p1, 0.34);
             m1.x -= gluteDomeBack * (0.58 + 0.54 * uBell + 0.12 * lowerFill) + shelfLift;
-            m1.y += (0.012 * (1 - u) - 0.026 * lowerFill) * gVol;
+            m1.y += (0.012 * (1 - u) - 0.026 * lowerFill) * gVol + sacVertShift;
             m1.z += kSide * (0.014 + gluteDomeLat * 0.65 * uBell - 0.016 * lowerFill);
 
             const m2 = p0.clone().lerp(p1, 0.68);
             m2.x -= gluteDomeBack * (0.46 + 0.50 * uBell);
-            m2.y -= (0.008 * u + 0.014 * lowerFill) * gVol;
+            m2.y += -(0.008 * u + 0.014 * lowerFill) * gVol + sacVertShift * 0.55;
             m2.z += kSide * (0.018 + gluteDomeLat * (0.58 + 0.44 * uBell));
 
             const curvePts = sampleCurve([p0, m1, m2, p1], spec.nv);
@@ -1633,7 +1653,7 @@
         {
           const spec = SCULPT_SPECS[3];
           const grid = [];
-          const topX = clamp(0.618 + sh.tTR * 0.024, 0.584, 0.646);
+          const topX = clamp(0.614 + sh.tTR * 0.038, 0.574, 0.652);
           const botX = 0.305;
 
           for (let ui = 0; ui <= spec.nu; ui++) {
@@ -1646,20 +1666,20 @@
             if (u <= 0.30) {
               const t = u / 0.30;
               p1 = V(lerp(0.538, 0.549, t), lerp(0.002, -0.008, t), lerp(0.096, 0.152, t)).applyMatrix4(mClav);
-            } else if (u <= 0.60) {
-              const t = (u - 0.30) / 0.30;
+            } else if (u <= 0.58) {
+              const t = (u - 0.30) / 0.28;
               const pCl = V(0.549, -0.008, 0.152).applyMatrix4(mClav);
-              const pSc = V(lerp(0.546, 0.526, t), lerp(-0.016, -0.064, t), lerp(0.168, 0.146, t)).applyMatrix4(mScap);
-              p1 = pCl.clone().lerp(pSc, smoothstep(0, 0.35, t));
+              const pSc = V(lerp(0.548, 0.526, t), lerp(-0.012, -0.064, t), lerp(0.176, 0.148, t)).applyMatrix4(mScap);
+              p1 = pCl.clone().lerp(pSc, smoothstep(0, 0.30, t));
             } else {
-              const t = (u - 0.60) / 0.40;
-              p1 = V(lerp(0.526, 0.504, t), lerp(-0.064, -0.088, t), lerp(0.146, 0.096, t)).applyMatrix4(mScap);
+              const t = (u - 0.58) / 0.42;
+              p1 = V(lerp(0.526, 0.504, t), lerp(-0.064, -0.088, t), lerp(0.148, 0.096, t)).applyMatrix4(mScap);
             }
 
             const m1 = p0.clone().lerp(p1, 0.46);
             if (u < 0.42) {
               const upW = 1 - u / 0.42;
-              m1.y += (0.004 + sh.tTR * 0.010) * upW;
+              m1.y += (0.003 + sh.tTR * 0.016) * upW;
               m1.x -= 0.015 * (1 - upW * 0.35);
               m1.z += kSide * 0.010 * upW;
             } else {
@@ -1931,7 +1951,7 @@
       const dipStrength = clamp((dipGap - 0.095) / 0.11, 0, 1) * clamp(0.036 - g.tV * 0.006 - g.tA * 0.003, 0.005, 0.040);
       const waistLat = 0.126 * (0.55 + 0.45 * ribZScale) + g.tW * 0.004 - g.tL * 0.004;
       const ribLat = 0.156 * ribZScale;
-      const shShoulderLat = Math.max(shHalfW - 0.008, ribLat + 0.018);
+      const shShoulderLat = Math.max(shHalfW - 0.012, 0.104 * ribZScale);
 
       // Sync skin silhouette directly to the actual sculpted 3D glute mesh bounds (zero ghost bubble!)
       const baseBackX = 0.088 * (0.62 + 0.38 * ribXScale);
